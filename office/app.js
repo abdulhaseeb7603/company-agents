@@ -60,7 +60,7 @@
     stale = false,
     lastContent = "",
     lastState = "";
-  let studio, stopAt;
+  let studio, stopAt, runStart;
   // Inline drawings have the same helmet and accent as each 3D character.
   function avatar(a) {
     return (
@@ -68,6 +68,43 @@
       a.color +
       '"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M18 11V5" stroke="#bdc9db" stroke-width="2"/><circle cx="18" cy="5" r="2.6" fill="#fed985"/><rect x="3" y="19" width="38" height="11" rx="4" fill="#a9b8d1"/><rect x="7" y="11" width="30" height="25" rx="9" fill="var(--agent)"/><path d="M12 15q2-2 8-2" stroke="#fff8" stroke-width="2"/><rect x="10" y="17" width="24" height="16" rx="7" fill="#121e31"/><path d="M17.6 23v4m8.8-4v4" stroke="#a1fff5" stroke-width="3"/></svg></span>'
     );
+  }
+  const desk = window.makeDesk({
+    $,
+    saved,
+    escape,
+    bySlug,
+    time,
+    at,
+    avatar,
+    icon,
+    open,
+    inspect,
+    dialog,
+    refresh,
+    jump,
+    state: () => ({
+      data,
+      people,
+      page,
+      tasks,
+      flat,
+      detail,
+      stale,
+      now: saved ? cursor : Infinity,
+      rooms: studio?.getRooms?.() || [],
+    }),
+  });
+  function jump(id) {
+    if (flat) return;
+    if (id !== "hall" && !id.startsWith("project:")) {
+      const seat = people.findIndex((a) => a.slug === id);
+      if (seat >= 0) page = Math.floor(seat / 5);
+    }
+    desk.cancelAudio();
+    paint();
+    panel.classList.remove("open");
+    studio.setWalk(true, id === "hall" ? undefined : id);
   }
   function inspect(slug) {
     selected = slug;
@@ -78,10 +115,16 @@
     focused = slug;
     $("interact").hidden = !slug;
     $("guide").hidden = !!slug;
-    $("interact").textContent = slug ? "E  ·  Inspect " + (bySlug(slug)?.name || slug) : "";
+    $("interact").textContent = slug
+      ? "E  ·  " +
+        (slug.startsWith("project:") ? "View " : desk.enabled() ? "Talk to " : "Inspect ") +
+        desk.roomName(slug)
+      : "";
   }
   function camera(b) {
     walk = b;
+    $("roomlabel").hidden = !b;
+    if (!b) $("roomname").textContent = "Main corridor";
     document.body.classList.toggle("walking", b);
     $("overview").setAttribute("aria-pressed", String(!b));
     $("visit").setAttribute("aria-pressed", String(b));
@@ -151,7 +194,7 @@
   }
   function startRoom() {
     try {
-      studio = window.makeStudio(space, inspect, camera, aim);
+      studio = window.makeStudio(space, desk.meet, camera, aim, desk.locate);
       space.querySelector("canvas").addEventListener("webglcontextlost", () => {
         studio = fallback();
         lastContent = "";
@@ -165,6 +208,8 @@
     });
   }
   function open(tab, view) {
+    if (detail !== view) desk.cancelAudio();
+    if (view?.type === "conversation") selected = view.slug;
     activeTab = tab;
     detail = view;
     lastContent = "";
@@ -262,7 +307,7 @@
       '"><span class="line"><span class="dim">' +
       escape(t.code) +
       "</span>" +
-      status(t.status) +
+      status(desk.decision(t)?.decision || t.status) +
       "</span><strong>" +
       escape(t.title) +
       "</strong><p>" +
@@ -290,6 +335,7 @@
       "</small></div></div>" +
       (supervisor ? "<p>Reports to " + escape(supervisor.name) + "</p>" : "") +
       (a.active ? '<div class="card">' + paragraph(a.info) + "</div>" : "") +
+      desk.launch(a) +
       visit(a) +
       (slug === "sales" && drafts.length
         ? '<button data-switch="drafts" class="card">' +
@@ -378,8 +424,11 @@
             .join("")
         : empty("No comments reported yet.")) +
       rule +
+      desk.review(t) +
       eyebrow("Assignment") +
-      paragraph(t.description || "No description.")
+      paragraph(
+        desk.ledger()?.jobs?.find((j) => j.taskId === t.id)?.text || t.description || "No description.",
+      )
     );
   }
   function draftCard(d) {
@@ -448,6 +497,8 @@
     );
   }
   function directory() {
+    const extra = desk.view(activeTab, detail, taskCard);
+    if (extra) return extra;
     if (detail?.type === "seat") return seat(detail.slug);
     if (detail?.type === "task") return taskView();
     if (detail?.type === "draft") return draftView();
@@ -498,14 +549,25 @@
   function paint() {
     if (!snapshot) return;
     const current = people.slice(page * 5, page * 5 + 5);
-    studio.update(current, selected);
+    studio.update(current, selected, desk.visibleProjects());
+    $("activity").hidden = !desk.ledger();
+    $("rooms").setAttribute(
+      "aria-pressed",
+      String(activeTab === "rooms" && panel.classList.contains("open")),
+    );
+    document.body.classList.toggle("owner", !!desk.ledger());
+    document.body.classList.toggle("replay", saved);
+    $("roomlabel").hidden = !walk;
     $("number").textContent = String(page + 1).padStart(2, "0");
     $("jobs").textContent = tasks.length;
     $("mailcount").textContent = drafts.length;
     document
       .querySelectorAll("[data-tab]")
       .forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.tab === activeTab)));
-    const warning = [...(stale ? ["Connection lost. Showing the last response."] : []), ...data.warnings];
+    const warning = [
+      ...(stale && data.board ? ["Connection lost. Showing the last response."] : []),
+      ...data.warnings,
+    ];
     const html =
       (warning.length ? '<div class="stack">' + note("Source status", warning.join(" ")) + "</div>" : "") +
       directory();
@@ -514,6 +576,12 @@
         field = $("find"),
         query = field?.value,
         typing = document.activeElement === field;
+      const composing = document.activeElement?.id === "message";
+      const input = $("message"),
+        selection = composing ? [input.selectionStart, input.selectionEnd] : [];
+      const autoScroll =
+        !!$("messages") && inspector.scrollHeight - inspector.scrollTop - inspector.clientHeight < 95;
+      const first = !lastContent;
       lastContent = html;
       inspector.innerHTML = html;
       if ($("find") && field) {
@@ -521,7 +589,11 @@
         if (query) $("results").innerHTML = results(query);
         if (typing) $("find").focus({ preventScroll: true });
       }
-      inspector.scrollTop = y;
+      if (composing && $("message")) {
+        $("message").focus({ preventScroll: true });
+        $("message").setSelectionRange(...selection);
+      }
+      inspector.scrollTop = detail?.kind === "chat" && (first || autoScroll) ? inspector.scrollHeight : y;
     }
   }
 
@@ -564,12 +636,16 @@
       calls.length,
       !!review,
       drafts.length,
+      data.history?.jobs.filter((j) => visible(j.at)).length,
+      data.history?.approvals.filter((a) => visible(a.at)).length,
       final,
     ]);
     if (saved) {
       $("when").textContent = time(cursor) + " / " + time(end);
       $("moment").textContent = final
-        ? "Replay run  ·  " + data.tasks.length + " tasks"
+        ? runStart
+          ? "Replay team delegation"
+          : "Replay run  ·  " + data.tasks.length + " tasks"
         : underway
           ? underway.code + " · " + underway.title
           : extra
@@ -635,6 +711,12 @@
         ...(data.calls || []).map((c) => stamp(c.started)),
       ].filter(Number.isFinite);
       start = Math.min(latest, ...times);
+      const controlStart = stamp(data.replayStart);
+      if (controlStart > start && controlStart < latest) {
+        start = runStart = controlStart;
+        speed = 5;
+        $("speed").textContent = "5×";
+      }
       end = latest;
       cursor = end;
       $("transport").hidden = end - start < 1000;
@@ -651,40 +733,65 @@
           : !linked
             ? "Offline"
             : (data.board ? "Live board" : "CRM only") + (data.mode === "test" ? " · Test" : ""));
+    if (desk.enabled())
+      $("connection").innerHTML =
+        '<span class="dot"></span>Founder' + (data.mode === "test" ? " · Test" : "");
     $("connection").title = "Sources · " + at(latest);
     frame(latest);
   }
+  let generation = 0,
+    timer;
   async function refresh() {
+    if (saved) return;
+    const id = ++generation;
+    clearTimeout(timer);
+    let unauthorized = false;
     try {
-      const res = await fetch("/api/office", { cache: "no-store", signal: AbortSignal.timeout(11000) });
-      if (!res.ok) throw Error("Offline");
+      const res = await fetch("/api/office", {
+        cache: "no-store",
+        headers: desk.headers(),
+        signal: AbortSignal.timeout(13500),
+        redirect: "error",
+      });
+      if (!res.ok) {
+        unauthorized = res.status === 401;
+        throw Error("Offline");
+      }
       const report = await res.json();
+      if (id !== generation) return;
       stale = false;
       show(report);
     } catch {
+      if (id !== generation) return;
       stale = true;
       show(
-        data || {
+        (!unauthorized && data) || {
           agents: [],
           drafts: [],
           tasks: [],
           company: "Venture",
           at: new Date().toISOString(),
-          warnings: ["Start the office server in the workspace and reopen the printed URL."],
+          warnings: [
+            unauthorized
+              ? "Open the private founder URL printed by the current office command."
+              : "Start the office server in the workspace and reopen the printed URL.",
+          ],
         },
       );
     } finally {
-      setTimeout(refresh, 3000);
+      if (id === generation) timer = setTimeout(refresh, 3000);
     }
   }
   function toggle(on) {
     playing = on;
+    document.body.classList.toggle("playing", playing);
     if (!on) stopAt = undefined;
     $("replay").innerHTML = icon(on ? "pause" : "play");
     $("replay").setAttribute("aria-label", on ? "Pause replay" : "Play replay");
     $("replay").title = on ? "Pause saved activity" : "Play saved activity";
     if (on) {
       if (cursor >= end) {
+        if (runStart) start = runStart;
         cursor = start;
         frame(cursor);
       }
@@ -731,7 +838,10 @@
         (saved
           ? "<p><strong>Replay</strong> &nbsp; Play or scrub through saved activity. The rightmost control jumps to the final reports. Select Saved run for timing details.</p>"
           : "") +
-        "<p>This is a private read-only view. It cannot authorize or send a message.</p>",
+        "<p><strong>Rooms</strong> &nbsp; Walk down the main corridor or choose a department or project from Rooms. Press R to reopen the directory.</p>" +
+        (desk.enabled()
+          ? "<p><strong>Founder</strong> &nbsp; Press E at a desk for Talk, Assign and manager goals. Use Activity to follow a job. Review the version shown before approving a report or requesting changes. No email or payments are authorized.</p>"
+          : "<p>This view is read-only. Start the live office with the --control option to contact your agents.</p>"),
     );
   $("connection").onclick = () => {
     if (!data) return;
@@ -787,16 +897,20 @@
     }
   };
   $("interact").onclick = () => {
-    if (focused) inspect(focused);
+    if (focused) desk.meet(focused);
   };
-  $("overview").onclick = $("reset").onclick = () => studio.setWalk(false);
+  $("overview").onclick = $("reset").onclick = () => {
+    studio.setWalk(false);
+    if (!mobile() && !panel.classList.contains("open")) open("team");
+  };
+  $("rooms").onclick = $("roomlabel").onclick = () => open("rooms");
   $("visit").onclick = () => {
-    panel.classList.remove("open");
-    studio.setWalk(true);
+    jump("hall");
   };
   $("openteam").onclick = () => open("team");
   $("dismiss").onclick = () => {
     panel.classList.remove("open");
+    desk.cancelAudio();
     selected = null;
     paint();
   };
@@ -821,8 +935,7 @@
     if (d.tab || d.switch) open(d.tab || d.switch);
     else if (d.seat) inspect(d.seat);
     else if (d.visit) {
-      panel.classList.remove("open");
-      studio.setWalk(true, d.visit);
+      jump(d.visit);
     } else if (d.seek) {
       const job = tasks.find((t) => t.id === d.seek);
       // A worker can publish its final comment just after closing the issue.
@@ -834,6 +947,7 @@
       speed = 5;
       $("speed").textContent = "5×";
       cursor = stamp(job.started);
+      start = Math.min(start, cursor);
       frame(cursor);
       toggle(true);
       if (mobile()) panel.classList.remove("open");
@@ -854,15 +968,21 @@
     }
   });
   document.addEventListener("keydown", (e) => {
-    if (modal.open || e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input,textarea")) return;
+    if (modal.open) return;
+    if (e.key === "Escape" && e.target.matches("input,textarea,select")) {
+      e.target.blur();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input,textarea,select")) return;
     if (e.key === "Escape") {
-      if (mobile() && panel.classList.contains("open")) $("dismiss").click();
+      if ((walk || mobile()) && panel.classList.contains("open")) $("dismiss").click();
       else if (walk) studio.setWalk(false);
       else if (detail) open(activeTab);
     }
+    if (e.code === "KeyR" && !e.repeat) $("rooms").click();
     if (e.key === "?" && !e.repeat) $("helpbtn").click();
     if (e.code === "KeyT" && !e.repeat) {
-      if (mobile() && panel.classList.contains("open")) $("dismiss").click();
+      if ((walk || mobile()) && panel.classList.contains("open")) $("dismiss").click();
       else open("team");
     }
   });

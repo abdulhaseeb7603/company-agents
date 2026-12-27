@@ -17,19 +17,17 @@ Open the private HTML dashboard printed by the command. Expand Oak Supply to ins
 
 For the commands below, make the built CLI available on PATH. From the project directory run `npm pack` and then `npm install -g ./create-company-agents-0.2.0.tgz`. Alternatively, substitute `node /absolute/path/to/company-agents/dist/index.js` for `company-agents`. Start each real business in a **new private directory**. Preserve older OpenClaw data separately. Do not initialize in the source checkout or upgrade a production installation in place.
 
-## Walk through the office
+## Run the team from the 3D office
 
-After installing the CLI from this branch, open a terminal in your **private company directory** alongside `.company-agents`. Start the existing Paperclip deployment for staffed desks. Run one of these commands.
+Use the [updated CLI and worker](docs/office.md#install-or-update). In an initialized private company directory, start the local founder server.
 
 ```sh
-company-agents office
-company-agents office --test
-company-agents office --export office.html
+company-agents office --control
 ```
 
-Open [the local office](http://127.0.0.1:3200/) in a browser. Select a desk to read assignments and worker comments, or choose **Walk** and move with WASD. Press **E** to inspect. The directory also shows open mail drafts and the latest CRM review.
+**Open the private URL printed in the terminal.** Choose **Walk**, move with WASD, drag to look around and press **E** at a desk. Choose **Talk** for questions, **Assign** for a deliverable or **Goal** at the manager’s desk. The manager delegates to direct reports and prepares a summary. Open **Activity** to review the work, request revisions or approve a specific report. **Rooms** opens the department and project directory.
 
-`--test` switches only the sales database. Both views read the same Paperclip board. The office never sends mail or approves work. Exports contain private reports and may contain contact details. [Controls, requirements, and replay limits](docs/office.md).
+Omit `--control` for read-only access. `--test` changes only the sales database. Both views use the real Paperclip board. Approvals do not authorize email, payments or publication. [Setup, keyboard controls, data and privacy](docs/office.md)
 
 ## Choose an engine
 

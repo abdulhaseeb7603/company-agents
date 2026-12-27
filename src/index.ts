@@ -70,6 +70,7 @@ program
   .command("office")
   .description("Inspect the team and its work in a private 3D office")
   .option("--port <port>", "loopback port (default 3200)")
+  .option("--control", "open private founder controls and run the delegation queue on the current board")
   .option("--test", "show the test sales database with the current Paperclip board")
   .option("--snapshot <file>", "write private JSON instead of listening")
   .option("--export <file>", "write a private self-contained HTML replay instead of listening")

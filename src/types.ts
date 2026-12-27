@@ -13,6 +13,9 @@ export interface CreateAgentRequest {
 }
 
 export interface CreateIssueRequest {
+  idempotencyKey?: string;
+  allowDuplicate?: boolean;
+  parentId?: string;
   title: string;
   description?: string;
   status?: "backlog" | "todo" | "in_progress" | "done" | "cancelled";

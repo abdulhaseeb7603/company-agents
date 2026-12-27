@@ -16,13 +16,13 @@ afterEach(() => {
 // Extract the payload as plain JSON. No generated or untrusted script is executed.
 function embedded(html: string) {
   const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
-  expect(scripts.map((s) => s[1].trim())).toEqual(["", "", "", ""]);
-  const [three, scene, payload, app] = scripts.map((s) => s[2]);
+  expect(scripts.map((s) => s[1].trim())).toEqual(["", "", "", "", ""]);
+  const [three, scene, payload, controls, app] = scripts.map((s) => s[2]);
   const assignment = "window.OFFICE_RUN=";
   expect(payload.startsWith(assignment)).toBe(true);
   expect(payload).not.toContain("<");
   expect(() => new Script(payload)).not.toThrow();
-  return { three, scene, app, report: JSON.parse(payload.slice(assignment.length)) };
+  return { three, scene, controls, app, report: JSON.parse(payload.slice(assignment.length)) };
 }
 
 it("preserves agent reports and mail verbatim without closing the inline data script", async () => {
@@ -50,7 +50,11 @@ it("exports a private, standalone copy with bundled scripts, license, styles and
     for (const mode of ["test", "live"] as const) {
       const store = new Store(mode === "test" ? join(root, "test") : root, mode);
       try {
-        store.state.review = { at: new Date().toISOString(), summary: mode + "-only-fixture", decisions: [] };
+        store.state.review = {
+          at: new Date().toISOString(),
+          summary: mode + "-only-fixture",
+          decisions: [],
+        };
         store.save();
       } finally {
         store.close();
@@ -60,7 +64,7 @@ it("exports a private, standalone copy with bundled scripts, license, styles and
     await runOffice({ export: file, test: true });
     const html = await readFile(file, "utf8");
     if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
-    const { three, scene, report, app } = embedded(html);
+    const { three, scene, report, controls, app } = embedded(html);
     expect(report).toMatchObject({
       mode: "test",
       crm: true,
@@ -74,8 +78,9 @@ it("exports a private, standalone copy with bundled scripts, license, styles and
     expect(three.includes(await readFile(join(build, "..", "LICENSE"), "utf8"))).toBe(true);
     expect(three.includes(await readFile(join(build, "three.min.js"), "utf8"))).toBe(true);
     expect(scene).toBe(await asset("scene.js"));
+    expect(controls).toBe(await asset("controls.js"));
     expect(app).toBe(await asset("app.js"));
-    for (const source of [three, scene, app]) expect(() => new Script(source)).not.toThrow();
+    for (const source of [three, scene, controls, app]) expect(() => new Script(source)).not.toThrow();
 
     const css = await asset("style.css");
     expect(html.includes("<style>" + css + "</style>")).toBe(true);
@@ -97,5 +102,7 @@ it("exports a private, standalone copy with bundled scripts, license, styles and
 });
 
 it("rejects ambiguous export formats before opening any files", async () => {
+  await expect(runOffice({ control: true, export: "office.html" })).rejects.toThrow(/live office/);
+  await expect(runOffice({ control: true, snapshot: "office.json" })).rejects.toThrow(/live office/);
   await expect(runOffice({ export: "office.html", snapshot: "office.json" })).rejects.toThrow(/one output/i);
 });

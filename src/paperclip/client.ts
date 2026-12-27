@@ -78,7 +78,7 @@ export class PaperclipClient {
 
   async comments(id: string, limit?: number) {
     const query = limit ? "?order=desc&limit=" + limit : "";
-    return this.request<{ body: string; createdAt: string }[]>("/api/issues/" + id + "/comments" + query);
+    return this.request<{ body: string; createdAt: string; authorAgentId?: string | null }[]>("/api/issues/" + id + "/comments" + query);
   }
 
   async healthCheck(): Promise<HealthCheck> {
@@ -98,9 +98,13 @@ export class PaperclipClient {
     });
   }
 
-  async createProject(id: string, name: string): Promise<{id: string}> {
+  async listProjects(companyId: string): Promise<{ id: string; name: string; companyId: string }[]> {
+    return this.request("/api/companies/" + companyId + "/projects");
+  }
+
+  async createProject(id: string, name: string, idempotencyKey?: string): Promise<{ id: string }> {
     return this.request("/api/companies/" + id + "/projects", {
-      method: "POST", body: JSON.stringify({ name }),
+      method: "POST", body: JSON.stringify({ name, idempotencyKey }),
     });
   }
 

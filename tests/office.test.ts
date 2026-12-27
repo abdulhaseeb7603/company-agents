@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { request } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Store, type Lead } from "../src/business/store.js";
-import { officeCommand, officeReader, officeServer } from "../src/office.js";
+import { makeControls, officeCommand, officeReader, officeServer } from "../src/office.js";
+import { runOffice } from "../src/office-export.js";
 import { createOwner } from "../src/paperclip/owner.js";
 
 let dir: string;
@@ -94,10 +97,10 @@ it("opens only existing sales databases in the requested mode, without writes or
   expect(await read()).toMatchObject({ crm: false, drafts: [] });
 });
 
-async function configure() {
+async function configure(root = dir) {
   const role = { role: "general", budget: 30, goals: ["Check"], heartbeat: "0 9 * * *", toolsets: [] };
   await writeFile(
-    join(dir, "runtime.json"),
+    join(root, "runtime.json"),
     JSON.stringify({
       template: {
         name: "Team",
@@ -107,18 +110,19 @@ async function configure() {
           { ...role, slug: "sales", name: "Sales", reportsTo: "growth" },
         ],
       },
-      state: { companyId: "team", agentMap: { growth: "a1", sales: "a2" } },
+      state: { companyId: "team", projectId: "primary", agentMap: { growth: "a1", sales: "a2" } },
       model: { token: "secret" },
     }),
   );
-  await createOwner(dir);
+  await createOwner(root);
 }
 
 it("coalesces polls, includes routine jobs, refreshes on completion and drops live state on disconnect", async () => {
   await configure();
   let done = false,
     offline = false,
-    threadError = false;
+    threadError = false,
+    report = "Checked.";
   const transport = vi.fn(async (url: string, opts: RequestInit) => {
     const path = new URL(url).pathname;
     if (path === "/api/health")
@@ -131,12 +135,19 @@ it("coalesces polls, includes routine jobs, refreshes on completion and drops li
         { id: "a1", name: "Manager", status: "idle", adapterConfig: { token: "secret" } },
         { id: "a2", name: "Sales", status: done ? "idle" : "running", reportsTo: "a1" },
       ]);
+    if (path.endsWith("/projects"))
+      return Response.json([
+        { id: "other", name: "secret other team", companyId: "private" },
+        { id: "east", name: "East", companyId: "team" },
+        { id: "primary", name: "Main studio", companyId: "team", env: "secret" },
+      ]);
     if (path.endsWith("/issues"))
       return Response.json([
         {
           id: "job",
           companyId: "team",
           identifier: "TM-1",
+          projectId: "primary",
           title: "Review",
           description: "Check the draft",
           status: done ? "done" : "in_progress",
@@ -152,7 +163,16 @@ it("coalesces polls, includes routine jobs, refreshes on completion and drops li
       return threadError
         ? Response.json({ error: "secret" }, { status: 403 })
         : Response.json(
-            done ? [{ createdAt: later, body: "Checked. --approve abcdef123456", metadata: "secret" }] : [],
+            done
+              ? [
+                  {
+                    createdAt: later,
+                    body: report + " --approve abcdef123456",
+                    authorAgentId: "a2",
+                    metadata: "secret",
+                  },
+                ]
+              : [],
           );
     throw Error("Unrecognized request");
   });
@@ -164,7 +184,12 @@ it("coalesces polls, includes routine jobs, refreshes on completion and drops li
     company: "Team",
     board: true,
     crm: false,
-    tasks: [{ code: "TM-1", slug: "sales", status: "in_progress", started: at }],
+    projects: [
+      { id: "east", name: "East" },
+      { id: "primary", name: "Main studio" },
+    ],
+    defaultProjectId: "primary",
+    tasks: [{ code: "TM-1", slug: "sales", status: "in_progress", started: at, projectId: "primary" }],
     agents: [{ status: "idle" }, { status: "running", manager: "growth" }],
   });
   await read();
@@ -178,13 +203,21 @@ it("coalesces polls, includes routine jobs, refreshes on completion and drops li
       {
         status: "done",
         finished: later,
-        comments: [{ at: later, body: expect.stringContaining("Checked.") }],
+        comments: [{ at: later, body: expect.stringContaining("Checked."), authorAgentId: "a2" }],
       },
     ],
   });
   expect(JSON.stringify(next)).not.toMatch(/secret|abcdef123456/);
   expect(calls("/comments")).toHaveLength(2);
   expect(calls("/auth/sign-in")).toHaveLength(1);
+  expect(next.tasks[0].version).toMatch(/^[a-f0-9]{64}$/);
+  expect(next.tasks[0].version).not.toBe(first.tasks[0].version);
+  report = "New comment with unchanged issue timestamp.";
+  expect((await read()).tasks[0].version).toBe(next.tasks[0].version);
+  const refreshed = await read(true);
+  expect(refreshed.tasks[0].comments[0].body).toContain(report);
+  expect(refreshed.tasks[0].version).not.toBe(next.tasks[0].version);
+  expect((await read()).tasks[0].version).toBe(refreshed.tasks[0].version);
 
   offline = true;
   const lost = await read();
@@ -197,7 +230,7 @@ it("coalesces polls, includes routine jobs, refreshes on completion and drops li
   offline = false;
   threadError = true;
   const recovered = await read();
-  expect(recovered).toMatchObject({ board: true, tasks: [{ comments: [] }] });
+  expect(recovered).toMatchObject({ board: true, tasks: [{ version: "", comments: [] }] });
   expect(recovered.warnings.join()).toContain("comments");
   expect(calls("/auth/sign-in")).toHaveLength(2);
   for (const [url, opts] of transport.mock.calls) {
@@ -284,4 +317,195 @@ it("writes private snapshots once and rejects invalid listening ports", async ()
   await expect(officeCommand({ snapshot })).rejects.toMatchObject({ code: "EEXIST" });
   await expect(officeCommand({ port: "0.0.0.0:3200" })).rejects.toThrow(/port/);
   await expect(officeCommand({ port: "65536" })).rejects.toThrow(/port/);
+});
+
+it("protects founder reads and restricts writes to authenticated, same-origin JSON", async () => {
+  const secret = "private-memory-only-token";
+  const read = vi.fn(async () => ({ company: "Team", board: true }));
+  const snapshot = vi.fn(async () => ({ jobs: [{ result: "Check #control=" + secret }] }));
+  const submit = vi.fn(async (input: unknown) => {
+    if (!input) throw Error("private failure detail");
+    return { id: "job", extra: "secret" };
+  });
+  const server = officeServer(read, { token: secret, snapshot, submit }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address !== "object") throw Error("No port");
+  const origin = "http://127.0.0.1:" + address.port;
+  const url = origin + "/api/office";
+  const auth = { Authorization: "Bearer " + secret };
+  const headers = { ...auth, Origin: origin, "Content-Type": "application/json" };
+  const payload = {
+    requestId: randomUUID(),
+    action: "chat",
+    projectId: "primary",
+    slug: "sales",
+    text: "Status?",
+  };
+  const post = (body = JSON.stringify(payload), extra = {}) =>
+    fetch(url, { method: "POST", headers: { ...headers, ...extra }, body });
+  try {
+    expect((await fetch(origin + "/")).status).toBe(200);
+    expect((await fetch(url)).status).toBe(401);
+    expect((await fetch(url + "?control=" + secret)).status).toBe(404);
+    expect((await post(undefined, { Authorization: "Bearer " + "q".repeat(secret.length) })).status).toBe(
+      401,
+    );
+    expect((await post(undefined, { Origin: "http://evil.example" })).status).toBe(403);
+    expect((await post(undefined, { Origin: "null" })).status).toBe(403);
+    expect((await post(undefined, { "Sec-Fetch-Site": "cross-site" })).status).toBe(403);
+    expect((await fetch(url, { method: "POST", headers: auth, body: "{}" })).status).toBe(403);
+    expect((await post(undefined, { "Content-Type": "text/plain" })).status).toBe(415);
+    expect((await post("{bad json")).status).toBe(400);
+    expect((await post(JSON.stringify("A".repeat(33 * 1024)))).status).toBe(413);
+    expect((await fetch(url, { method: "DELETE", headers })).status).toBe(405);
+    expect((await fetch(origin + "/api/send", { method: "POST", headers })).status).toBe(405);
+    expect(read).not.toHaveBeenCalled();
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    const response = await fetch(url, { headers: auth });
+    expect(await response.json()).toEqual({
+      company: "Team",
+      board: true,
+      control: { jobs: [{ result: "Check [credential hidden]" }] },
+    });
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const result = await post();
+    expect(await result.json()).toEqual({ id: "job" });
+    expect(submit).toHaveBeenCalledExactlyOnceWith(payload);
+    const failed = await post("null");
+    expect(failed.status).toBe(503);
+    expect(await failed.text()).not.toContain("private failure detail");
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+});
+
+it("creates only a named project in the operator company with a replayable Paperclip request key", async () => {
+  await expect(makeControls(dir, officeReader(dir, "test"))).rejects.toThrow(/initialized/);
+  await configure();
+  const requests: unknown[] = [];
+  const service = vi.fn(async (url: string, opts: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path === "/api/health")
+      return Response.json({ deploymentMode: "authenticated", deploymentExposure: "private" });
+    if (path === "/api/auth/sign-in/email")
+      return Response.json({}, { headers: { "Set-Cookie": "session=secret; HttpOnly" } });
+    if (path === "/api/companies/team/projects" && opts.method === "POST") {
+      requests.push(JSON.parse(String(opts.body)));
+      return Response.json({ id: "new-room", name: "Outdoor", env: "secret" });
+    }
+    if (path === "/api/companies/team/agents")
+      return Response.json([{ id: "a2", name: "Sales", status: "idle" }]);
+    if (path === "/api/companies/team/projects")
+      return Response.json([{ id: "new-room", name: "Outdoor", companyId: "team" }]);
+    if (path === "/api/companies/team/issues")
+      return opts.method === "POST" ? Response.json({ id: "i1" }) : Response.json([]);
+    throw Error("Unrecognized request");
+  });
+  vi.stubGlobal("fetch", service);
+  const controls = await makeControls(dir, officeReader(dir, "test"));
+  expect(controls.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect((await makeControls(dir, officeReader(dir, "test"))).token).not.toBe(controls.token);
+  const requestId = randomUUID();
+  const project = { action: "project", text: " Outdoor ", requestId };
+  await expect(controls.submit({ ...project, text: "  " })).rejects.toThrow();
+  await expect(controls.submit({ ...project, companyId: "other" })).rejects.toThrow();
+  await expect(controls.submit({ ...project, workspace: { cwd: "/bad" } })).rejects.toThrow();
+  await expect(controls.submit({ ...project, text: "Name\n<>" })).rejects.toThrow();
+  await expect(controls.submit({ ...project, requestId: null })).rejects.toThrow();
+  await expect(controls.submit({ ...project, text: "Private #control=key" })).rejects.toThrow();
+  expect(service).not.toHaveBeenCalled();
+  expect(await controls.submit(project)).toEqual({ id: "new-room" });
+  expect(await controls.submit(project)).toEqual({ id: "new-room" });
+  const expected = { name: "Outdoor", idempotencyKey: "office-project-" + requestId };
+  expect(requests).toEqual([expected, expected]);
+  await controls.submit({
+    action: "assign",
+    requestId: randomUUID(),
+    slug: "sales",
+    projectId: "new-room",
+    text: "Draft one interview question.",
+  });
+  await controls.tick();
+  expect((await controls.snapshot()).jobs[0]).toMatchObject({ taskId: "i1", status: "running" });
+  expect(service.mock.calls.filter(([url]) => url.includes("sign-in"))).toHaveLength(1);
+});
+
+it("exports only this company's sanitized history without writing the source or exposing a control", async () => {
+  const root = join(dir, ".company-agents");
+  await mkdir(root);
+  await configure(root);
+  vi.spyOn(process, "cwd").mockReturnValue(dir);
+
+  vi.stubGlobal("fetch", async () => Response.json({ deploymentMode: "offline" }));
+  expect(await officeReader(root, "test", true)()).not.toHaveProperty("history");
+  expect(await readdir(root)).not.toContain("office.sqlite");
+  const file = join(root, "office.sqlite");
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("CREATE TABLE office(company TEXT PRIMARY KEY,data TEXT NOT NULL)");
+    const query = db.prepare("INSERT INTO office VALUES(?,?)");
+    query.run(
+      "other",
+      JSON.stringify({
+        jobs: [],
+        approvals: [
+          { taskId: "elsewhere", version: "ver", decision: "approved", at, text: "private-other-team" },
+        ],
+      }),
+    );
+    query.run(
+      "team",
+      JSON.stringify({
+        jobs: [
+          {
+            id: "j1",
+            slug: "sales",
+            projectId: "primary",
+            action: "chat",
+            status: "done",
+            at,
+            text: "Please inspect #control=private-key",
+            result: "Bearer private-value",
+            taskId: "t1",
+            internal: "private-hidden",
+          },
+        ],
+        approvals: [{ taskId: "t1", version: "v1", decision: "approved", at, text: "Okay" }],
+        requests: { receipt: "private-receipt" },
+        lease: { id: "private-lease" },
+      }),
+    );
+  } finally {
+    db.close();
+  }
+  const before = await readFile(file);
+  expect(await officeReader(root, "test")()).not.toHaveProperty("history");
+  const archived = await officeReader(root, "live", true)();
+  expect(archived).toMatchObject({
+    history: {
+      jobs: [
+        {
+          id: "j1",
+          taskId: "t1",
+          text: "Please inspect [credential hidden]",
+          result: "[credential hidden]",
+        },
+      ],
+      approvals: [{ taskId: "t1", decision: "approved", text: "Okay" }],
+    },
+  });
+  expect(JSON.stringify(archived)).not.toContain("private-");
+  expect(archived).not.toHaveProperty("control");
+  const snapshot = join(dir, "history.json");
+  const page = join(dir, "history.html");
+  await runOffice({ snapshot });
+  await runOffice({ export: page });
+  expect(JSON.parse(await readFile(snapshot, "utf8")).history).toEqual(archived.history);
+  const html = await readFile(page, "utf8");
+  expect(html).toContain(JSON.stringify(archived.history));
+  expect(html).not.toMatch(/private-(key|value|hidden|receipt|lease|other-team)/);
+  expect(await readFile(file)).toEqual(before);
 });

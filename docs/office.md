@@ -1,45 +1,76 @@
-# Agent office
+# Smoothway HQ
 
-## Open your company
+Run the 3D interface from the directory that holds your company's `.company-agents` folder. A browser handles the graphics. The local office process talks to your private Paperclip board, and the board sends work to ZeroClaw.
 
-Use the CLI built from this branch. Follow the [installation instructions](../README.md#try-the-branch) and open the same private directory where you ran `company-agents init`. The office reads the current workspace and does not deploy workers, issue assignments, or start the sales watcher.
+## Install or update
 
-```sh
-company-agents office
-```
+1. Check out the branch with the office on a machine running Node 24 and pnpm 11.25.0. From the source checkout, install the updated CLI.
 
-Visit [http://127.0.0.1:3200/](http://127.0.0.1:3200/). Use the exact address printed at startup. Press Ctrl+C in the terminal to stop. Pick another port with `--port 3210` if needed.
+   ```sh
+   pnpm install --frozen-lockfile
+   pnpm run build
+   npm pack
+   npm install -g ./create-company-agents-0.2.0.tgz
+   ```
 
-The live view requests a new snapshot three seconds after each response. Select the connection badge to see when the last snapshot arrived and which sources responded. A failed request marks the last response as disconnected. The view reconnects automatically.
+2. **New company** — Follow [Start a private deployment](runtime.md#start-a-private-deployment) from a new private directory. Select the Venture template for the five tested roles. The full office requires the Paperclip deployment, an available model, and registered agents.
+3. **Existing company** — The installer copied the original worker into your project. Stop assigning work, wait for running jobs and back up your company, including any custom changes to `docker/worker.mjs`. Compare the new [worker file](../docker/worker.mjs) with your project's copy. From the private company directory, use the following commands for an unmodified worker, replacing the source path. Merge custom worker changes first.
 
-| Source | What appears |
+   ```sh
+   cp /absolute/path/to/company-agents/docker/worker.mjs ./docker/worker.mjs
+   docker compose up -d --build --wait paperclip
+   ```
+
+   PowerShell users can use `Copy-Item C:\path\to\company-agents\docker\worker.mjs .\docker\worker.mjs` for the copy. Rebuilding loads the project-specific prompts and keeps private chat out of the shared scheduled reports. The board data stays in the existing volume.
+
+4. Start the server in the private directory.
+
+   ```sh
+   company-agents office --control
+   ```
+
+   Open the entire private URL printed in that terminal. The fragment authorizes this tab and is removed from the address bar. Treat the printed URL as a secret. A new process issues a new key. Use `--port 3210` if the default port is busy.
+
+**Read-only view** — Omit `--control` and open [the local office](http://127.0.0.1:3200/). A CRM by itself can display records but has no staffed desks. `--test` selects the test CRM only. It still uses the actual board, ledger and model. For a completely isolated run, use a separate company and deployment.
+
+## Walk up and talk
+
+| Control | Result |
 | --- | --- |
-| Paperclip with an initialized owner session | Up to five desks per floor, reporting lines, assigned issues, status and comments. The board query requests the 100 most recently updated issues and up to 20 latest comments per issue. |
-| Local SQLite sales workspace | Drafts awaiting action, messages being submitted, the chosen offer and the most recent review, when available. Suppressed and stopped leads are excluded from open drafts. |
-| `--test` | Reads `.company-agents/test/sales.sqlite` instead of the live CRM. The same Paperclip board appears in both views. |
+| Overview | Drag to orbit. Scroll to zoom. Select a desk for reports or choose Visit desk. |
+| Walk | Move with WASD or the touch pad. Hold Shift to move faster. Drag to look around. Arrow keys move and turn. |
+| E or the prompt | Inspect the targeted project board or open the agent conversation. |
+| R or Rooms | Open the directory, visit a department or project, or create a project. Five agent desks fit on a floor. Each wing has up to three project rooms. Choosing a project in another wing loads it. |
+| T or Team | Open the roster. Use the floor controls for additional desks. |
+| Escape | Close a panel, release text focus or leave Walk mode. |
+| Activity | Reopen an assignment, a conversation or a manager's delegation history. |
 
-A CRM alone has no Paperclip workers. The directory reports missing sources instead of inventing activity. If the board is offline, check the company directory, run `company-agents status`, and confirm that the existing Paperclip service and local owner credentials are available. Use a recent browser with WebGL for 3D movement. The directory, records and playback controls also work without 3D acceleration.
+Project rooms are task boards, and agents keep their department desks. Each project is a Paperclip project, not a separate security boundary. A saved replay can show a recorded conversation and founder decisions but cannot submit requests. WebGL enables walking. The directory and inspection controls work without it.
 
-## Inspect a result
+At a desk select a project and choose **Talk**. The agent uses the latest six completed turns in that thread plus a bounded selection of that agent's recent work on the project. **New chat** starts a fresh thread. The **Dictate** button requests on-device English speech recognition only where the browser and language pack support it. Check the transcript before pressing Send. **Listen** requires an installed local English voice. Keyboard input always works.
 
-1. Select a name or desk in **Overview**. Drag to rotate, scroll to zoom, and use the crosshair button to reset the camera. Larger teams can switch floors from the directory.
-2. Choose **Visit desk** for a close-up, or use **Walk**. Move with WASD, hold Shift to move faster, and drag to look around. Arrow keys move and turn. Touch devices have an on-screen movement pad.
-3. Aim at a desk and press E or tap the inspection prompt. Select a task to read its assignment, timestamps and reported work. Press Escape to return to the overview. Use T to open Team on small screens.
-4. Use **Tasks** to search across the board, including unassigned work. Use **Drafts** to search recipients, subjects and message bodies. A worker's comment is a claim to check. A completed task establishes that work was reported, never that the founder approved an action.
+Conversations are private board issues visible to board members. They may be sent to the configured inference provider. Keep passwords, account information and sensitive buyer data out of prompts. A response can take a full model run. There is no always-on microphone.
 
-The characters represent reported activity. Screens show job titles and statuses. A worker in a running state or an assignment in progress triggers typing. Short tasks can finish between polls. No desktop capture, keystroke collection, messaging or worker controls are involved.
+## Delegate and review a goal
 
-## Save a private replay
+1. Select **Rooms**, create or enter a project and open the manager desk. Choose **Goal**. For a first test, try “Ask Research for one interview question and Product for a five-order experiment to check whether emailed artwork causes costly rework. No contact or spending.”
+2. Select **Delegate goal**. The manager produces a plan. The office accepts assignments only for configured direct reports, with a maximum of three specialists. If a small model returns a malformed plan, the office can fill missing assignments using team roles. The activity detail labels this fallback.
+3. Open **Activity** and select the plan to inspect each assignment. After the specialists finish or report a blocker, the manager receives their reports and produces a summary. For one deliverable, choose **Assign** at a specialist desk instead.
+4. Read the task's work log. Choose **Approve report** to accept that exact version or **Request changes** to open a new assignment with your feedback. The server checks for changed reports before recording your decision. The original task remains on the board. Paperclip's done status and your acceptance are separate. The local ledger records approvals. Decisions do not send mail, transfer money, publish content or run recommendations.
+
+The office dispatches one job at a time to support small local models. A goal can use several inference calls, including the manager's summary. Worker prompts are analysis-only. No new messaging, shell, payment or browsing tools are installed. A model can still produce unsupported claims. Review the evidence before acting.
+
+## Persistence and exports
+
+Keep the founder terminal running for automatic dispatch. The server checks the queue every two seconds even if the browser closes. The browser polls approximately every three seconds. Ctrl+C stops new dispatches in that process. Existing Paperclip jobs can continue. Restart with `--control` to resume pending work. Each command carries a request ID so retries can be recognized. Check a blocked or ambiguous assignment on the board before resubmitting it.
+
+The local ledger is `.company-agents/office.sqlite`. Back it up with your project and Paperclip data. The server binds to loopback, checks request origins and requires a per-launch bearer key for founder access. The ordinary read-only listener is accessible to other processes on this computer. Keep it on a trusted device and never publish it or forward the port publicly.
 
 ```sh
-company-agents office --test --export run.html
-company-agents office --test --snapshot run.json
+company-agents office --export run.html
+company-agents office --snapshot run.json
 ```
 
-Choose a fresh filename for each export. Omit `--test` to read the live CRM. HTML includes the renderer, scripts and snapshot and works offline. JSON contains the projected source data. Both commands exit after writing a new file. Keep these files out of source control. They can include personal contact details, message bodies and private model output.
+Use a new filename each time. Exports include private board reports, local conversations, decisions, projects and the selected CRM's open drafts. Keep them out of source control. The HTML bundles all rendering code and works offline. JSON omits the runtime credentials and queue internals.
 
-Use the play button, speed selector, timeline and jump-to-end button. Open a finished task with known start and finish times and select **Replay this task** to isolate its recorded interval. Times use the browser's local time zone. Replay reconstructs intervals from the latest task records and comment times. It does not recover lost attempts, deleted data or historical changes to assignments. Existing CRM totals reflect the snapshot. The view does not fabricate per-token progress.
-
-## Local access
-
-The server binds to loopback and checks the Host, Origin and fetch metadata headers. It serves a fixed set of files. Other processes on the same computer can access the loopback port. Use a trusted machine and keep the port private. The renderer and interface load locally. No external rendering service, cloud token or new model is needed.
+Replay reconstructs activity using issue timestamps and comments, with the current task assignments. It cannot recover deleted data or every historical change. The board view requests the 100 most recently updated issues and the 20 latest comments per issue. Rooms display the five most recent visible tasks on the wall. Open a room to see its task list. The browser uses its local time zone. If a source goes offline, inspect the connection badge and run `company-agents status`.

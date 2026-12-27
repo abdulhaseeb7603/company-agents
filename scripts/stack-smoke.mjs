@@ -7,8 +7,9 @@ import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { strict as assert } from "node:assert";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
+import { makeControls, officeReader } from "../dist/office.js";
 import { ownerClient } from "../dist/paperclip/owner.js";
 
 const cli = resolve("dist/index.js"),
@@ -30,13 +31,16 @@ const run = (cmd, ...args) =>
   });
 const api = "http://127.0.0.1:3100";
 const state = async () =>
-  JSON.parse(await readFile(join(cwd, ".company-agents/runtime.json"), "utf8"))
-    .state;
+  JSON.parse(await readFile(join(cwd, ".company-agents/runtime.json"), "utf8")).state;
 const marker = "local-worker-" + name;
 const server = createServer(async (req, res) => {
-  for await (const _ of req) {
-  } // drain the request before replying
-  const message = { role: "assistant", content: marker };
+  let body = "";
+  for await (const chunk of req) body += chunk;
+  const plan = { research: "Compare pilot risks", product: "Define a pilot test" };
+  const message = {
+    role: "assistant",
+    content: body.includes("Delegate this goal") ? JSON.stringify(plan) : marker,
+  };
   res.writeHead(200, { "content-type": "application/json" });
   res.end(
     JSON.stringify({
@@ -61,15 +65,7 @@ try {
   assert.equal(Object.keys(initial.agentMap).length, 5);
   assert.equal(Object.keys(initial.scheduled).length, 5);
   // Prove owner login and PostgreSQL data survive container replacement.
-  await run(
-    "docker",
-    "compose",
-    "up",
-    "-d",
-    "--force-recreate",
-    "--wait",
-    "paperclip",
-  );
+  await run("docker", "compose", "up", "-d", "--force-recreate", "--wait", "paperclip");
   await run(process.execPath, cli, "init");
   assert.deepEqual(await state(), initial);
   const client = await ownerClient(join(cwd, ".company-agents"));
@@ -91,44 +87,66 @@ try {
     comments.some((m) => m.body.includes(marker)),
     "ZeroClaw response missing",
   );
-  await run(process.execPath, cli, "office", "--snapshot", "office.json");
-  const office = JSON.parse(await readFile(join(cwd, "office.json"), "utf8"));
+  const directory = join(cwd, ".company-agents");
+  const read = officeReader(directory, "live");
+  const office = await read();
   assert.equal(office.board, true);
   assert.equal(office.agents.length, 5);
   const displayed = office.tasks.find((t) => t.id === issue.id);
   assert.equal(displayed?.slug, "sales");
   assert.equal(displayed?.status, "done");
-  assert.ok(displayed.comments.some((m) => m.body.includes(marker)), "Office missing worker result");
+  assert.ok(
+    displayed.comments.some((m) => m.body.includes(marker)),
+    "Office missing worker result",
+  );
+  // Exercise actual Paperclip issue transitions and the Rust worker with
+  // the local inference fixture. Reuse one session across every founder command.
+  const controls = await makeControls(directory, read);
+  const goal = await controls.submit({
+    requestId: randomUUID(),
+    action: "goal",
+    slug: "growth",
+    projectId: initial.projectId,
+    text: "Plan a pilot with research and product. No external contact.",
+  });
+  for (let i = 0; i < 120; i++) {
+    await controls.tick();
+    const { jobs } = await controls.snapshot();
+    assert.ok(!jobs.some((j) => j.status === "blocked"), "Office job blocked");
+    if (jobs.some((j) => j.action === "summary" && j.status === "done")) break;
+    await pause(1000);
+  }
+  const { jobs } = await controls.snapshot();
+  const children = jobs.filter((j) => j.parent === goal.id);
+  assert.equal(children.filter((j) => j.action === "delegate" && j.status === "done").length, 2);
+  const summary = children.find((j) => j.action === "summary" && j.status === "done");
+  assert.ok(summary?.result?.includes(marker), "Manager response missing");
+  const report = (await read()).tasks.find((t) => t.id === summary.taskId);
+  assert.ok(report?.version);
+  await controls.submit({
+    requestId: randomUUID(),
+    action: "approve",
+    taskId: report.id,
+    version: report.version,
+  });
+  assert.equal((await controls.snapshot()).approvals.at(-1)?.decision, "approved");
   console.log(
-    "Fresh install, repeat init, five schedules, live Paperclip, Rust issue and office report passed.",
+    "Fresh install, repeat init, five schedules, Rust jobs, delegation and founder approval passed.",
   );
 } catch (error) {
   // Never dump secrets or customer records. This test owns the entire synthetic project.
   console.error("Stack smoke failed:", String(error.message).slice(-1000));
   if (started) {
-    const logs = await run(
-      "docker",
-      "compose",
-      "logs",
-      "--no-color",
-      "--tail",
-      "100",
-      "paperclip",
-    ).catch(() => null);
+    const logs = await run("docker", "compose", "logs", "--no-color", "--tail", "100", "paperclip").catch(
+      () => null,
+    );
     if (logs) {
       const diagnostic = stripVTControlCharacters(logs.stdout + logs.stderr)
         .split("\n")
         .filter(
-          (line) =>
-            !/secret|key\s*[=:]|token|password|invite|claim|cookie|bearer|authorization/i.test(
-              line,
-            ),
+          (line) => !/secret|key\s*[=:]|token|password|invite|claim|cookie|bearer|authorization/i.test(line),
         )
-        .map((line) =>
-          line
-            .replace(/https?:\/\/\S+|[A-Za-z0-9_+-]{32,}/g, "[redacted]")
-            .slice(0, 280),
-        )
+        .map((line) => line.replace(/https?:\/\/\S+|[A-Za-z0-9_+-]{32,}/g, "[redacted]").slice(0, 280))
         .slice(-40);
       console.error(diagnostic.join("\n"));
     }
@@ -137,20 +155,8 @@ try {
 } finally {
   server.close();
   if (started)
-    await run(
-      "docker",
-      "compose",
-      "-p",
-      name,
-      "down",
-      "--volumes",
-      "--remove-orphans",
-    ).catch(() => {
-      console.warn(
-        "Check temporary project",
-        name,
-        "for stopped services or volumes.",
-      );
+    await run("docker", "compose", "-p", name, "down", "--volumes", "--remove-orphans").catch(() => {
+      console.warn("Check temporary project", name, "for stopped services or volumes.");
     });
   await rm(cwd, { recursive: true, force: true });
 }

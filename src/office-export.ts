@@ -7,10 +7,11 @@ import { officeCommand, officeReader } from "./office.js";
 export async function officeHTML(report: unknown) {
   const asset = (name: string) => readFile(join(packageRoot, "office", name), "utf8");
   const build = dirname(createRequire(import.meta.url).resolve("three"));
-  const [html, css, scene, app, three, license] = await Promise.all([
+  const [html, css, scene, controls, app, three, license] = await Promise.all([
     asset("index.html"),
     asset("style.css"),
     asset("scene.js"),
+    asset("controls.js"),
     asset("app.js"),
     readFile(join(build, "three.min.js"), "utf8"),
     readFile(join(build, "..", "LICENSE"), "utf8"),
@@ -29,18 +30,25 @@ export async function officeHTML(report: unknown) {
     )
     .replace('<script src="three.min.js"></script>', () => inline("/*" + license + "*/\n" + three))
     .replace('<script src="scene.js"></script>', () => inline(scene))
-    .replace('<script src="app.js"></script>', () => inline("window.OFFICE_RUN=" + data) + inline(app));
+    .replace(
+      '<script src="controls.js"></script>',
+      () => inline("window.OFFICE_RUN=" + data) + inline(controls),
+    )
+    .replace('<script src="app.js"></script>', () => inline(app));
 }
 
 export async function runOffice(opts: {
   port?: string;
   test?: boolean;
+  control?: boolean;
   snapshot?: string;
   export?: string;
 }) {
+  if (opts.control && (opts.export || opts.snapshot))
+    throw Error("Founder controls require the live office server.");
   if (opts.export && opts.snapshot) throw Error("Choose one output format.");
   if (!opts.export) return officeCommand(opts);
-  const read = officeReader(resolve(".company-agents"), opts.test ? "test" : "live");
+  const read = officeReader(resolve(".company-agents"), opts.test ? "test" : "live", true);
   await writeFile(opts.export, await officeHTML(await read()), { mode: 0o600, flag: "wx" });
   console.log("Saved a private office replay. It contains work reports and may contain contact details.");
 }
