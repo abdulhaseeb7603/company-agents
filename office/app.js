@@ -21,7 +21,22 @@
   const colors = ["#7bcaff", "#ffc35c", "#bda1ff", "#ff8979", "#5bd8b4"];
   const roles = ["research", "growth", "product", "sales", "operations"];
   const titles = ["Research", "Manager", "Product", "Sales", "Operations"];
-  const bySlug = (slug) => people.find((p) => p.slug === slug);
+  // Rebuild lookup tables once per board change, not once per desk, card or keystroke.
+  let agents = new Map(),
+    byAgent = new Map(),
+    byProject = new Map(),
+    taskIds = new Map();
+  function groupTasks(field) {
+    const groups = new Map();
+    for (const t of tasks) {
+      const key = t[field];
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(t);
+    }
+    return groups;
+  }
+  const bySlug = (slug) => agents.get(slug);
+  const floorOf = (slug) => bySlug(slug)?.floor ?? 0;
   const explain = (s) =>
     String(s)
       .replaceAll("_", " ")
@@ -41,13 +56,20 @@
   const icon = (name) => '<svg aria-hidden="true"><use href="#' + name + '"/></svg>';
   const dot = '<span class="dot"></span>';
   const stamp = (s) => Date.parse(s);
-  const time = (t) => new Date(t).toLocaleTimeString("en-GB", { hour12: false });
-  const date = (t) =>
-    new Date(t).toLocaleDateString("en-GB", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    });
+  // Constructing a locale formatter for every timestamp dominates large activity lists.
+  const clockFormat = new Intl.DateTimeFormat("en-GB", {
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  const format = (formatter) => (t) => {
+    const ms = typeof t === "number" ? t : stamp(t);
+    return Number.isFinite(ms) ? formatter.format(ms) : "Invalid Date";
+  };
+  const time = format(clockFormat),
+    date = format(dayFormat);
   const at = (t) => date(t) + " · " + time(t);
   const recent = (a, b) => stamp(b.at) - stamp(a.at);
   const status = (s) => '<span class="pill ' + escape(s) + '">' + escape(explain(s)) + "</span>";
@@ -70,9 +92,65 @@
     last = 0,
     stale = false,
     lastContent = "",
-    lastState = "";
+    lastEvent = -1;
   let studio, stopAt, runStart;
-  // Inline drawings have the same helmet and accent as each 3D character.
+  const batchSize = 30;
+  const limits = new Map();
+  let query = "",
+    renderResults;
+  function cards(key, list, render) {
+    const limit = limits.get(key) || batchSize;
+    const more = list.length - limit;
+    return (
+      list.slice(0, limit).map(render).join("") +
+      (more > 0
+        ? '<button class="soft" data-more="' + key + '">Show more (' + more + " remaining)</button>"
+        : "")
+    );
+  }
+  // One active filter per inspector. Keep its query during background updates.
+  function search(label, render) {
+    renderResults = render;
+    return (
+      '<input type="search" class="find" id="find" aria-label="' +
+      label +
+      '" placeholder="' +
+      label +
+      '…" value="' +
+      escape(query) +
+      '"><div id="results" class="stack">' +
+      render(query.trim().toLowerCase()) +
+      "</div>"
+    );
+  }
+  function colleagues() {
+    if (people.length <= 5) return "";
+    return search("Search all " + people.length + " agents", (q) => {
+      if (!q) return "";
+      const matching = people.filter((a) =>
+        [a.slug, a.name, a.role, a.state, "floor " + (a.floor + 1)].join(" ").toLowerCase().includes(q),
+      );
+      return (
+        cards(
+          "colleagues",
+          matching,
+          (a) =>
+            '<div class="roomrow"><button class="roomproject" data-seat="' +
+            escape(a.slug) +
+            '"><strong>' +
+            escape(a.name) +
+            "</strong><small>Floor " +
+            (a.floor + 1) +
+            " · " +
+            escape(a.state) +
+            "</small></button>" +
+            (flat ? "" : '<button class="smallbtn" data-visit="' + escape(a.slug) + '">Visit</button>') +
+            "</div>",
+        ) || empty("No matching agents.")
+      );
+    });
+  }
+
   function avatar(a) {
     return (
       '<span class="avatar" style="--agent:' +
@@ -96,6 +174,8 @@
     saved,
     escape,
     bySlug,
+    cards,
+    colleagues,
     time,
     at,
     avatar,
@@ -114,14 +194,17 @@
       detail,
       stale,
       now: saved ? cursor : Infinity,
-      rooms: studio?.getRooms?.() || [],
+      byProject,
+      taskIds,
+      get rooms() {
+        return studio?.getRooms?.() || [];
+      },
     }),
   });
   function jump(id) {
     if (flat) return;
     if (id !== "hall" && !id.startsWith("project:")) {
-      const seat = people.findIndex((a) => a.slug === id);
-      if (seat >= 0) page = Math.floor(seat / 5);
+      page = floorOf(id);
     }
     desk.cancelAudio();
     paint();
@@ -130,7 +213,7 @@
   }
   function inspect(slug) {
     selected = slug;
-    page = Math.max(0, Math.floor(people.findIndex((a) => a.slug === slug) / 5));
+    page = floorOf(slug);
     open("team", { type: "seat", slug });
   }
   function aim(slug) {
@@ -232,7 +315,12 @@
   function open(tab, view) {
     studio.finishTour?.();
     if (detail !== view) desk.cancelAudio();
-    if (view?.type === "conversation") selected = view.slug;
+    if (view?.type === "conversation") {
+      selected = view.slug;
+      page = floorOf(view.slug);
+    }
+    query = "";
+    limits.clear();
     activeTab = tab;
     detail = view;
     lastContent = "";
@@ -267,7 +355,7 @@
         : "";
     const roster = list
       .map((a) => {
-        const n = tasks.filter((t) => t.slug === a.slug).length;
+        const n = byAgent.get(a.slug)?.length || 0;
         const summary = a.active
           ? a.state
           : a.state === "Idle" && n
@@ -312,6 +400,7 @@
         ? '<div class="card">' + eyebrow("Current offer") + paragraph(data.idea) + "</div>"
         : "";
     return (
+      colleagues() +
       heading +
       floors +
       '<div class="roster">' +
@@ -342,7 +431,7 @@
   function seat(slug) {
     const a = bySlug(slug);
     if (!a) return back("team", "Team") + empty("This agent is unavailable.");
-    const list = tasks.filter((t) => t.slug === slug);
+    const list = byAgent.get(slug) || [];
     const supervisor = bySlug(a.manager);
     const calls = snapshot.calls.filter((c) => c.slug === slug);
     return (
@@ -373,7 +462,7 @@
       rule +
       eyebrow("Tasks · " + list.length) +
       '<div class="stack">' +
-      (list.map((t) => taskCard(t, false)).join("") || empty("No tasks reported at this time.")) +
+      (cards("seat", list, (t) => taskCard(t, false)) || empty("No tasks reported at this time.")) +
       "</div>" +
       (calls.length
         ? rule +
@@ -393,7 +482,7 @@
     );
   }
   function taskView() {
-    const t = tasks.find((t) => t.id === detail.id);
+    const t = taskIds.get(detail.id);
     const head = back(detail.from || "log", detail.from ? "Desk" : "All tasks");
     if (!t) return head + empty("This task is outside the current time or board window.");
     const a = bySlug(t.slug);
@@ -534,18 +623,14 @@
           : "Open CRM records. This view cannot send mail."
         : "Open a task to inspect the assignment and the reported work.") +
       "</p>" +
-      '<input type="search" class="find" id="find" aria-label="Filter records" placeholder="' +
-      (mail ? "Search companies or email…" : "Search tasks, reports or agents…") +
-      '"><div id="results" class="stack">' +
-      results("") +
-      "</div>"
+      search(mail ? "Search companies or email" : "Search tasks, reports or agents", results)
     );
   }
   function results(value) {
-    const list = activeTab === "drafts" ? drafts : tasks;
-    return (
-      list
-        .filter((t) =>
+    const mail = activeTab === "drafts";
+    const list = mail ? drafts : tasks;
+    const matches = value
+      ? list.filter((t) =>
           [
             t.title,
             t.code,
@@ -559,10 +644,12 @@
           ]
             .join(" ")
             .toLowerCase()
-            .includes(value.toLowerCase()),
+            .includes(value),
         )
-        .map((t) => (activeTab === "drafts" ? draftCard(t) : taskCard(t)))
-        .join("") || empty(value ? "No matching records." : "No records to show at this point.")
+      : list;
+    return (
+      cards("results", matches, (t) => (mail ? draftCard(t) : taskCard(t))) ||
+      empty(value ? "No matching records." : "No records to show at this point.")
     );
   }
   function paint() {
@@ -572,7 +659,6 @@
     studio.update(current, selected, projects);
     if (!flat) {
       const now = saved ? cursor : Infinity;
-      handoffs = window.officeHandoffs(desk.ledger()?.jobs, tasks, people, now);
       studio.events(handoffs, now);
       watchable = handoffs.filter(
         (e) =>
@@ -599,13 +685,14 @@
       ...(stale && data.board ? ["Connection lost. Showing the last response."] : []),
       ...data.warnings,
     ];
+    renderResults = null;
     const html =
       (warning.length ? '<div class="stack">' + note("Source status", warning.join(" ")) + "</div>" : "") +
       directory();
     if (lastContent !== html) {
       const y = inspector.scrollTop,
         field = $("find"),
-        query = field?.value,
+        searchRange = field && [field.selectionStart, field.selectionEnd],
         typing = document.activeElement === field;
       const composing = document.activeElement?.id === "message";
       const input = $("message"),
@@ -615,10 +702,9 @@
       const first = !lastContent;
       lastContent = html;
       inspector.innerHTML = html;
-      if ($("find") && field) {
-        $("find").value = query;
-        if (query) $("results").innerHTML = results(query);
-        if (typing) $("find").focus({ preventScroll: true });
+      if (typing && $("find")) {
+        $("find").focus({ preventScroll: true });
+        $("find").setSelectionRange(...searchRange);
       }
       if (composing && $("message")) {
         $("message").focus({ preventScroll: true });
@@ -628,9 +714,63 @@
     }
   }
 
+  // Only rebuild the board when a replay crosses an event. Animation still advances
+  // between events. Binary search also handles scrubbing backward and seeking.
+  let boundaries = [];
+  function eventAt(ms) {
+    let lo = 0,
+      hi = boundaries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (boundaries[mid] <= ms) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  function indexReplay() {
+    const times = new Set([end]);
+    function add(iso) {
+      if (iso) times.add(stamp(iso));
+    }
+    for (const t of data.tasks) {
+      add(t.created);
+      add(t.started);
+      add(t.updated);
+      add(t.finished);
+      for (const c of t.comments) add(c.at);
+    }
+    for (const c of data.calls || []) {
+      add(c.started);
+      add(c.finished);
+    }
+    for (const d of data.drafts) add(d.at);
+    for (const j of desk.ledger()?.jobs || []) add(j.at);
+    for (const d of desk.ledger()?.approvals || []) add(d.at);
+    add(data.review?.at);
+    boundaries = Array.from(times)
+      .filter(Number.isFinite)
+      .sort((a, b) => a - b);
+  }
   // A replay reconstructs what had become visible at a given timestamp.
   // Tasks only animate while checked out. CLI intervals are identified separately.
   function frame(t) {
+    if (saved) {
+      const label = time(cursor);
+      const timeLabel = label + " / " + time(end);
+      if ($("when").textContent !== timeLabel) {
+        $("when").textContent = timeLabel;
+        $("scrub").setAttribute("aria-valuetext", label);
+      }
+      const ratio = Math.max(0, Math.min(1, (cursor - start) / Math.max(1, end - start)));
+      $("scrub").value = String(Math.round(ratio * 1000));
+      $("scrub").style.setProperty("--progress", ratio * 100 + "%");
+      const event = eventAt(cursor);
+      if (event === lastEvent) {
+        studio.events?.(handoffs, cursor);
+        return;
+      }
+      lastEvent = event;
+    }
     const final = !saved || t >= end;
     const visible = (iso) => final || stamp(iso) <= t;
     const calls = (data.calls || []).filter((c) => visible(c.started));
@@ -661,18 +801,7 @@
     snapshot = { review, calls };
     const underway = tasks.find(activeTask),
       extra = ongoing.find((c) => c.inferred);
-    const state = JSON.stringify([
-      tasks.map((v) => [v.id, v.status, v.comments.length]),
-      ongoing.length,
-      calls.length,
-      !!review,
-      drafts.length,
-      data.history?.jobs.filter((j) => visible(j.at)).length,
-      data.history?.approvals.filter((a) => visible(a.at)).length,
-      final,
-    ]);
     if (saved) {
-      $("when").textContent = time(cursor) + " / " + time(end);
       $("moment").textContent = final
         ? runStart
           ? "Replay team delegation"
@@ -684,23 +813,19 @@
             : tasks.some((v) => v.finished)
               ? "Last completed · " + tasks.find((v) => v.finished).code
               : "Waiting for checkout";
-      const ratio = Math.max(0, Math.min(1, (cursor - start) / Math.max(1, end - start)));
-      $("scrub").value = String(Math.round(ratio * 1000));
-      $("scrub").style.setProperty("--progress", ratio * 100 + "%");
-      $("scrub").setAttribute("aria-valuetext", time(cursor));
-      if (state === lastState) {
-        studio.events?.(handoffs, cursor);
-        return;
-      }
-      lastState = state;
     }
+    taskIds = new Map(tasks.map((t) => [t.id, t]));
+    byAgent = groupTasks("slug");
+    byProject = groupTasks("projectId");
+    const pipelines = new Map();
+    for (const c of ongoing) if (c.inferred && !pipelines.has(c.slug)) pipelines.set(c.slug, c);
     people = data.agents
       .slice()
       .sort((a, b) => order(a) - order(b))
       .map((a, i) => {
-        const matches = tasks.filter((v) => v.slug === a.slug);
+        const matches = byAgent.get(a.slug) || [];
         const doing = matches.find(activeTask),
-          pipeline = ongoing.find((c) => c.inferred && c.slug === a.slug);
+          pipeline = pipelines.get(a.slug);
         const raw = stale ? "offline" : final ? a.status : "idle";
         const halted = [
           "offline",
@@ -724,6 +849,7 @@
               : "";
         return {
           ...a,
+          floor: Math.floor(i / 5),
           raw,
           state,
           active,
@@ -732,6 +858,10 @@
           short: titles[order(a)] || a.name.slice(0, 19),
         };
       });
+    agents = new Map(people.map((a) => [a.slug, a]));
+    desk.index();
+    if (!flat)
+      handoffs = window.officeHandoffs(desk.ledger()?.jobs, tasks, people, saved ? cursor : Infinity);
     page = Math.min(page, Math.max(0, Math.ceil(people.length / 5) - 1));
     paint();
   }
@@ -753,6 +883,7 @@
       }
       end = latest;
       cursor = end;
+      indexReplay();
       $("transport").hidden = end - start < 1000;
     }
     $("project").textContent = data.project || data.company + " studio";
@@ -774,29 +905,45 @@
     frame(latest);
   }
   let generation = 0,
-    timer;
-  async function refresh() {
+    timer,
+    validator;
+  async function refresh(poll = false) {
     if (saved) return;
     const id = ++generation;
     clearTimeout(timer);
+    if (poll && document.hidden) return;
     let unauthorized = false;
     try {
       const res = await fetch("/api/office", {
         cache: "no-store",
-        headers: desk.headers(),
+        headers: {
+          ...desk.headers(),
+          ...(poll && validator ? { "If-None-Match": validator } : {}),
+        },
         signal: AbortSignal.timeout(13500),
         redirect: "error",
       });
+      if (id !== generation) return;
+      if (res.status === 304 && poll && validator && data) {
+        const atHeader = res.headers.get("X-Office-At");
+        if (atHeader) {
+          data.at = atHeader;
+          $("connection").title = "Sources · " + at(atHeader);
+        }
+        return;
+      }
       if (!res.ok) {
         unauthorized = res.status === 401;
         throw Error("Offline");
       }
       const report = await res.json();
       if (id !== generation) return;
+      validator = res.headers.get("ETag");
       stale = false;
       show(report);
     } catch {
       if (id !== generation) return;
+      validator = null;
       stale = true;
       show(
         (!unauthorized && data) || {
@@ -813,9 +960,34 @@
         },
       );
     } finally {
-      if (id === generation) timer = setTimeout(refresh, 3000);
+      if (id === generation && !document.hidden) timer = setTimeout(() => refresh(true), 3000);
     }
   }
+  // Drive replay at display cadence. Stop all playback callbacks in the background
+  // and while paused, then rebase the clock without skipping hidden time.
+  let playback;
+  function playFrame(now) {
+    playback = undefined;
+    if (!playing || document.hidden) return;
+    cursor = Math.min(stopAt || end, cursor + speed * Math.max(0, now - last));
+    last = now;
+    frame(cursor);
+    if (cursor >= (stopAt || end)) toggle(false);
+    else playback = requestAnimationFrame(playFrame);
+  }
+  function syncClock() {
+    if (playback !== undefined) cancelAnimationFrame(playback);
+    playback = undefined;
+    if (playing && !document.hidden) {
+      last = performance.now();
+      playback = requestAnimationFrame(playFrame);
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (saved) syncClock();
+    else if (document.hidden) clearTimeout(timer);
+    else refresh(true);
+  });
   function toggle(on) {
     playing = on;
     document.body.classList.toggle("playing", playing);
@@ -829,8 +1001,8 @@
         cursor = start;
         frame(cursor);
       }
-      last = performance.now();
     }
+    syncClock();
   }
   $("replay").onclick = () => toggle(!playing);
   $("scrub").oninput = () => {
@@ -847,15 +1019,6 @@
     cursor = end;
     frame(cursor);
   };
-  if (saved)
-    setInterval(() => {
-      if (!playing) return;
-      const now = performance.now();
-      if (!document.hidden) cursor = Math.min(stopAt || end, cursor + speed * (now - last));
-      last = now;
-      frame(cursor);
-      if (cursor >= (stopAt || end)) toggle(false);
-    }, 90);
   function dialog(title, text) {
     studio.stop();
     $("caption").textContent = title;
@@ -865,7 +1028,12 @@
   $("helpbtn").onclick = () =>
     dialog(
       "Explore the studio",
-      "<p><strong>Overview</strong> &nbsp; Drag the scene to rotate. Scroll or use + and − to zoom. Select a desk or its name to inspect work.</p>" +
+      (flat
+        ? ""
+        : '<label class="project-select"><span>Render quality</span><select id="render-quality">' +
+          '<option value="auto">Auto</option><option value="native">Native</option><option value="eco">Eco</option></select></label>' +
+          '<label class="project-select"><input type="checkbox" id="render-meter">Show frame meter</label>') +
+        "<p><strong>Overview</strong> &nbsp; Drag the scene to rotate. Scroll or use + and − to zoom. Select a desk or its name to inspect work.</p>" +
         "<p><strong>Walk</strong> &nbsp; Move with WASD or the arrow keys. Hold Shift to go faster. Drag to look around. On touchscreens use the movement pad.</p>" +
         "<p><strong>Inspect</strong> &nbsp; Aim at an agent, a desk or a project board and press E. In Walk mode, Watch team replays the most recent completed handoff on this floor. These movements illustrate recorded tasks. They never reissue instructions. Select a task to read its report. Press Escape to leave a desk or return to the overview.</p>" +
         "<p><strong>Team</strong> &nbsp; Use T to toggle the directory on small screens. Select an agent and choose Visit desk to jump there.</p>" +
@@ -881,7 +1049,7 @@
     if (!data) return;
     const info = saved
       ? "Saved run, opened offline. The timeline uses recorded task and comment times. Earlier task states are reconstructed, and missing intervals are left idle."
-      : "Polling this workspace every three seconds after each response.";
+      : "Checking for changes every three seconds while this tab is visible.";
     dialog(
       "Data sources",
       "<p>" +
@@ -969,18 +1137,26 @@
     b.onlostpointercapture = b.onpointercancel = b.onpointerup = () => studio.press(b.dataset.key, false);
   });
   inspector.oninput = (e) => {
-    if (e.target.id === "find") $("results").innerHTML = results(e.target.value);
+    if (e.target.id === "find" && renderResults) {
+      query = e.target.value;
+      limits.delete("results");
+      limits.delete("colleagues");
+      $("results").innerHTML = renderResults(query.trim().toLowerCase());
+    }
   };
   panel.addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b || !data) return;
     const d = b.dataset;
-    if (d.tab || d.switch) open(d.tab || d.switch);
+    if (d.more) {
+      limits.set(d.more, (limits.get(d.more) || batchSize) + batchSize);
+      paint();
+    } else if (d.tab || d.switch) open(d.tab || d.switch);
     else if (d.seat) inspect(d.seat);
     else if (d.visit) {
       jump(d.visit);
     } else if (d.seek) {
-      const job = tasks.find((t) => t.id === d.seek);
+      const job = taskIds.get(d.seek);
       // A worker can publish its final comment just after closing the issue.
       const finish = stamp(job.finished);
       stopAt = Math.min(
@@ -995,7 +1171,7 @@
       toggle(true);
       if (mobile()) panel.classList.remove("open");
     } else if (d.task) {
-      const owner = tasks.find((t) => t.id === d.task)?.slug;
+      const owner = taskIds.get(d.task)?.slug;
       const from = detail?.type === "seat" ? detail.slug : null;
       selected = owner;
       open("log", { type: "task", id: d.task, from });

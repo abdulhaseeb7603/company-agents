@@ -27,6 +27,7 @@ export async function officeHTML(report: unknown) {
     "cast/product.js",
     "cast/sales.js",
     "cast/operations.js",
+    "cast/distance.js",
     "people.js",
     "hands.js",
     "movement.js",

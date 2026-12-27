@@ -509,3 +509,189 @@ it("exports only this company's sanitized history without writing the source or 
   expect(html).not.toMatch(/private-(key|value|hidden|receipt|lease|other-team)/);
   expect(await readFile(file)).toEqual(before);
 });
+
+it("sends an authenticated validator for unchanged snapshots while tracking ledger and board edits", async () => {
+  let clock = at,
+    status = "idle",
+    result = "answer";
+  const read = async () => ({ at: clock, agents: [{ id: "a1", status }] });
+  const server = officeServer(read, {
+    token: "owner",
+    snapshot: async () => ({ jobs: [{ result }] }),
+    submit: async () => ({ id: "ok" }),
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    if (!address || typeof address !== "object") throw Error("Missing port");
+    const base = "http://127.0.0.1:" + address.port;
+    const url = base + "/api/office";
+    const headers: Record<string, string> = { Authorization: "Bearer owner" };
+    const first = await fetch(url, { headers });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({ at });
+    const tag = first.headers.get("etag")!;
+    expect(tag).toMatch(/^W\//);
+    expect((await fetch(url, { headers: { "If-None-Match": tag } })).status).toBe(401);
+    headers["If-None-Match"] = tag;
+    clock = later;
+    const same = await fetch(url, { headers });
+    expect(same.status).toBe(304);
+    expect(same.headers.get("x-office-at")).toBe(later);
+    expect(same.headers.get("cache-control")).toBe("no-store");
+    expect(await same.text()).toBe("");
+    result = "Fresh report";
+    const ledger = await fetch(url, { headers });
+    expect(ledger.status).toBe(200);
+    expect(await ledger.json()).toMatchObject({ control: { jobs: [{ result }] } });
+    headers["If-None-Match"] = ledger.headers.get("etag")!;
+    status = "running";
+    const board = await fetch(url, { headers });
+    expect(board.status).toBe(200);
+    expect(await board.json()).toMatchObject({ agents: [{ status }] });
+    const asset = await fetch(base + "/app.js");
+    await asset.text();
+    const assetTag = asset.headers.get("etag")!;
+    expect(assetTag).toBeTruthy();
+    expect((await fetch(base + "/app.js", { headers: { "If-None-Match": assetTag } })).status).toBe(304);
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+});
+
+it("refreshes the reviewed report without refetching unrelated cached threads", async () => {
+  await configure();
+  const calls: string[] = [];
+  let first = "before";
+  vi.stubGlobal("fetch", async (url: string) => {
+    const path = new URL(url).pathname;
+    if (path === "/api/health")
+      return Response.json({ deploymentMode: "authenticated", deploymentExposure: "private" });
+    if (path === "/api/auth/sign-in/email")
+      return Response.json({}, { headers: { "Set-Cookie": "session=example; HttpOnly" } });
+    if (path.endsWith("/agents")) return Response.json([{ id: "a1", name: "Manager", status: "idle" }]);
+    if (path.endsWith("/projects"))
+      return Response.json([{ id: "primary", name: "Main", companyId: "team" }]);
+    if (path.endsWith("/issues"))
+      return Response.json(
+        ["i1", "i2"].map((id) => ({
+          id,
+          title: id,
+          projectId: "primary",
+          assigneeAgentId: "a1",
+          createdAt: at,
+          updatedAt: at,
+          status: "done",
+        })),
+      );
+    if (path.endsWith("/comments")) {
+      const id = path.split("/").at(-2)!;
+      calls.push(id);
+      return Response.json([{ createdAt: at, body: id === "i1" ? first : "second" }]);
+    }
+    throw Error("Unexpected request");
+  });
+  const read = officeReader(dir, "test");
+  const ctl = await makeControls(dir, read);
+  const before = await read();
+  first = "edited even though the issue timestamp did not change";
+  await expect(
+    ctl.submit({
+      action: "approve",
+      requestId: randomUUID(),
+      taskId: "i1",
+      version: before.tasks[0].version,
+    }),
+  ).rejects.toThrow(/changed/);
+  expect(calls).toEqual(["i1", "i2", "i1"]);
+  expect((await read()).tasks[0].comments[0].body).toBe(first);
+});
+
+it.each([false, true])(
+  "reconciles older work outside the 100-issue UI window (lost receipt %s)",
+  async (lost) => {
+    await configure();
+    const issues = Array.from({ length: 100 }, (_, i) => ({
+      id: "item-" + i,
+      companyId: "team",
+      projectId: "primary",
+      assigneeAgentId: "a1",
+      status: "cancelled",
+      title: "Historical",
+      createdAt: at,
+      updatedAt: at,
+    }));
+    const old = { ...issues[0], id: "older", assigneeAgentId: "a2", description: "", status: "done" };
+    let busy = true,
+      scope = "wrong",
+      posts = 0,
+      commentReads = 0;
+    vi.stubGlobal("fetch", async (url: string, opts: RequestInit) => {
+      const { pathname: path, searchParams: q } = new URL(url);
+      if (path === "/api/health")
+        return Response.json({ deploymentMode: "authenticated", deploymentExposure: "private" });
+      if (path === "/api/auth/sign-in/email")
+        return Response.json({}, { headers: { "Set-Cookie": "session=example; HttpOnly" } });
+      if (path.endsWith("/agents")) return Response.json([{ id: "a2", name: "Sales", status: "idle" }]);
+      if (path.endsWith("/projects"))
+        return Response.json([{ id: "primary", name: "Main", companyId: "team" }]);
+      if (path.endsWith("/issues") && opts.method === "POST") {
+        posts++;
+        old.description = JSON.parse(String(opts.body)).description;
+        if (lost) throw Error("receipt lost");
+        return Response.json({ id: old.id });
+      }
+      const match = {
+        ...old,
+        companyId: scope === "wrong" ? "other" : "team",
+        assigneeAgentId: scope === "moved" ? "a1" : "a2",
+      };
+      if (path.endsWith("/issues")) {
+        if (q.get("view") === "index")
+          return Response.json(busy ? [{ companyId: "team", status: "todo", assigneeAgentId: "a2" }] : []);
+        if (q.has("q")) {
+          expect(q.get("assigneeAgentId")).toBe("a2");
+          expect(old.description).toContain(q.get("q"));
+          return Response.json([{ ...old, id: "unrelated", description: "Another task" }, match]);
+        }
+        return Response.json(issues);
+      }
+      if (path === "/api/issues/older") return Response.json(match);
+      if (path === "/api/issues/older/comments") {
+        commentReads++;
+        return Response.json([{ createdAt: later, authorAgentId: "a2", body: "Recovered" }]);
+      }
+      if (path.endsWith("/comments")) return Response.json([]);
+      throw Error("Unexpected request");
+    });
+    const read = officeReader(dir, "test");
+    const ctl = await makeControls(dir, read);
+    await ctl.submit({
+      action: "assign",
+      requestId: randomUUID(),
+      slug: "sales",
+      projectId: "primary",
+      text: "Check the report",
+    });
+    await ctl.tick();
+    expect(posts).toBe(0);
+    busy = false;
+    await ctl.tick();
+    expect(posts).toBe(1);
+    await ctl.tick();
+    scope = "moved";
+    await ctl.tick();
+    expect(commentReads).toBe(0);
+    scope = "ok";
+    await ctl.tick();
+    expect((await ctl.snapshot()).jobs).toMatchObject([
+      { status: "done", taskId: "older", result: "Recovered" },
+    ]);
+    expect(commentReads).toBe(1);
+    expect(posts).toBe(1);
+    const ui = await read();
+    expect(ui.tasks).toHaveLength(100);
+    expect(ui.tasks.some((t) => t.id === "older")).toBe(false);
+  },
+);

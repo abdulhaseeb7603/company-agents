@@ -3,6 +3,7 @@ import { runOffice } from "./office-export.js";
 import { venture } from "./business/cli.js";
 import { ZodError } from "zod";
 import { Command } from "commander";
+import { modelCommand } from "./commands/model.js";
 import { initCommand } from "./commands/init.js";
 import { statusCommand } from "./commands/status.js";
 import { listCommand } from "./commands/list.js";
@@ -25,6 +26,11 @@ program
   .command("init")
   .description("Setup wizard — create a new Company Agents project")
   .action(initCommand);
+
+program
+  .command("model")
+  .description("Change the shared model and API key in a stopped company")
+  .action(modelCommand);
 
 program
   .command("status")

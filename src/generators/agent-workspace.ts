@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 import type { AgentDef } from "../schemas.js";
 
 export const packageRoot = fileURLToPath(new URL("../../", import.meta.url));
-export interface Model { provider?: string; model?: string }
+export interface Model { provider?: string; model?: string; thinking?: boolean }
+export const DEEPSEEK_FLASH = "deepseek-flash";
+export const ROUTER_FLASH = "deepseek/deepseek-v4.1-flash";
 
 export async function readPersona(agent: AgentDef): Promise<string> {
   const names: Record<string, string> = { cmo: "social-manager", general: "content-writer" };
@@ -16,8 +18,10 @@ export async function readPersona(agent: AgentDef): Promise<string> {
 // The provider table is deliberately last. The worker injects credentials only
 // into a private throwaway copy, never the prompt or an adapter argument.
 export function buildConfig(slug: string, config: Model, budget: number): string {
-  const { provider = "ollama", model = "qwen3:8b" } = config;
-  if (!["ollama", "openai", "anthropic", "openrouter"].includes(provider)
+  const { provider = "ollama", model = provider === "deepseek" ? DEEPSEEK_FLASH : "qwen3:8b" } = config;
+  const direct = provider === "deepseek" && model === DEEPSEEK_FLASH;
+  const routed = provider === "openrouter" && model === ROUTER_FLASH;
+  if (!["ollama", "deepseek", "openai", "anthropic", "openrouter"].includes(provider)
     || !/^[a-z0-9][a-z0-9-]*$/.test(slug) || !/^[\w./:+-]+$/.test(model)) {
     throw new Error("Invalid ZeroClaw profile");
   }
@@ -29,10 +33,21 @@ export function buildConfig(slug: string, config: Model, budget: number): string
     "[memory]", 'search_mode = "bm25"', "auto_save = false",
     "[cost]", "enabled = true", "monthly_limit_usd = " + budget,
     "[cost.enforcement]", 'mode = "block"',
+    // Conservative estimates for board budgets. See docs/deepseek.md for rate assumptions.
+    ...(direct || routed ? [
+      '[cost.rates.providers.models.' + provider + '.' + JSON.stringify(model) + ']',
+      'input_per_mtok = ' + (direct ? '0.30' : '0.375'),
+      'output_per_mtok = ' + (direct ? '1.20' : '1.50'),
+      'cached_input_per_mtok = ' + (direct ? '0.006' : '0.375'),
+    ] : []),
     "[agents." + slug + "]", 'model_provider = "' + provider + '.company"',
     'risk_profile = "review"', 'runtime_profile = "limited"',
     "[agents." + slug + ".memory]", 'backend = "none"',
     "[providers.models." + provider + ".company]", "model = " + JSON.stringify(model),
+    ...(direct ? [
+      'uri = "https://api.deepseek.com/chat/completions"',
+      'provider_extra = { thinking = { type = "' + (config.thinking ? "enabled" : "disabled") + '" } }',
+    ] : []),
     ...(provider === "ollama" ? ['uri = "http://127.0.0.1:11434"'] : []),
     "",
   ].join("\n");

@@ -5,7 +5,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
   const options = {
     antialias: true,
     alpha: true,
-    powerPreference: "low-power",
+    powerPreference: "default",
   };
   const context = canvas.getContext("webgl2", options) || canvas.getContext("webgl", options);
   if (!context) throw Error("WebGL is unavailable.");
@@ -78,8 +78,8 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     wood = 0xd89456;
   const boxGeo = new T.BoxGeometry(1, 1, 1),
     planeGeo = new T.PlaneGeometry(1, 1);
-  const ballGeo = new T.SphereGeometry(0.5, 16, 12),
-    cylinder = new T.CylinderGeometry(0.5, 0.5, 1, 20);
+  const ballGeo = new T.SphereGeometry(0.5, 12, 8),
+    cylinder = new T.CylinderGeometry(0.5, 0.5, 1, 16);
   const mats = new Map(),
     rounds = new Map();
   let desks = [],
@@ -102,6 +102,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
   const aim = new T.Vector3(),
     hits = [],
     ray = new T.Raycaster();
+  const reticle = new T.Vector2();
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const mat = (color, flat = false) => {
     if (color.isMaterial) return color;
@@ -359,32 +360,102 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     for (let i = 0; i < 3; i++) tube(cart, 0.05 + i * 0.032, 1.12 + i * 0.074, 0.216, 0.149, 0.146, 0xe4b181);
   }
   architecture();
-  // Batch stationary props by material and geometry, reducing draw calls on integrated GPUs.
+  // Bake stationary opaque pieces into room-local vertex-colour buffers. Keep
+  // maps, glass, moving chairs and monitor faces separate for live editing.
+  const finishes = new Map();
   function batch(root) {
-    const sets = new Map();
     root.updateWorldMatrix(true, true);
-    const inv = root.matrixWorld.clone().invert();
+    const inverse = root.matrixWorld.clone().invert(),
+      batches = new Map();
     root.traverse((m) => {
-      if (!m.isMesh || m.material.transparent || m.material.map || m.isInstancedMesh) return;
-      const k = m.material.id + "/" + m.geometry.id;
-      if (!sets.has(k)) sets.set(k, []);
-      sets.get(k).push(m);
+      if (!m.isMesh || m.isInstancedMesh || m.material.transparent || m.material.map || m.isSkinnedMesh)
+        return;
+      const material = m.material;
+      if (!(material.isMeshLambertMaterial || material.isMeshBasicMaterial)) return;
+      const key = material.type + "/" + material.side;
+      if (!finishes.has(key)) {
+        const shader = material.isMeshBasicMaterial ? T.MeshBasicMaterial : T.MeshLambertMaterial;
+        finishes.set(key, new shader({ side: material.side, vertexColors: true }));
+      }
+      if (!batches.has(key)) batches.set(key, []);
+      batches.get(key).push(m);
     });
-    for (const list of sets.values()) {
-      if (list.length < 2) continue;
-      const m = list[0],
-        mesh = new T.InstancedMesh(m.geometry, m.material, list.length);
-      mesh.castShadow = m.castShadow;
-      mesh.receiveShadow = m.receiveShadow;
-      list.forEach((child, i) => {
-        mesh.setMatrixAt(i, child.matrixWorld.clone().premultiply(inv));
-        child.removeFromParent();
-      });
+    const v = new T.Vector3(),
+      matrix = new T.Matrix4(),
+      normal = new T.Matrix3();
+    for (const [key, meshes] of batches) {
+      let vertices = 0,
+        indices = 0;
+      for (const { geometry: g } of meshes) {
+        vertices += g.attributes.position.count;
+        indices += g.index?.count ?? g.attributes.position.count;
+      }
+      const positions = new Float32Array(3 * vertices),
+        normals = new Int16Array(3 * vertices),
+        colors = new Uint16Array(3 * vertices);
+      const index = vertices > 65535 ? new Uint32Array(indices) : new Uint16Array(indices);
+      let n = 0,
+        b = 0;
+      for (const mesh of meshes) {
+        matrix.multiplyMatrices(inverse, mesh.matrixWorld);
+        normal.getNormalMatrix(matrix);
+        const g = mesh.geometry,
+          { position: p, normal: a, color: c } = g.attributes,
+          tint = mesh.material.color;
+        const mirror = matrix.determinant() < 0;
+        for (let i = 0, j = n * 3; i < p.count; i++, j += 3) {
+          v.fromBufferAttribute(p, i).applyMatrix4(matrix).toArray(positions, j);
+          v.fromBufferAttribute(a, i).applyNormalMatrix(normal).multiplyScalar(32767).toArray(normals, j);
+          if (c) v.fromBufferAttribute(c, i);
+          else v.set(1, 1, 1);
+          colors[j] = Math.round(65535 * tint.r * v.x);
+          colors[j + 1] = Math.round(65535 * tint.g * v.y);
+          colors[j + 2] = Math.round(65535 * tint.b * v.z);
+        }
+        const count = g.index?.count ?? p.count;
+        for (let i = 0; i < count; i += 3) {
+          for (let k = 0; k < 3; k++) {
+            const j = i + (mirror ? 2 - k : k);
+            index[b++] = n + (g.index ? g.index.getX(j) : j);
+          }
+        }
+        n += p.count;
+        mesh.removeFromParent();
+        if (g.type === "TorusGeometry") g.dispose();
+      }
+      const baked = new T.BufferGeometry();
+      baked.setAttribute("position", new T.BufferAttribute(positions, 3));
+      baked.setAttribute("normal", new T.BufferAttribute(normals, 3, true));
+      baked.setAttribute("color", new T.BufferAttribute(colors, 3, true));
+      baked.setIndex(new T.BufferAttribute(index, 1));
+      baked.userData.officeBatch = true;
+      baked.computeBoundingSphere();
+      const mesh = new T.Mesh(baked, finishes.get(key));
+      mesh.castShadow = mesh.receiveShadow = meshes[0].castShadow;
       root.add(mesh);
     }
+    function prune(node) {
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        const child = node.children[i];
+        if (!child.isGroup) continue;
+        prune(child);
+        if (!child.children.length) node.remove(child);
+      }
+    }
+    prune(root);
+  }
+  function freeze(root) {
+    root.updateMatrixWorld(true);
+    root.matrixWorldAutoUpdate = false;
+  }
+  function releaseBatch(o) {
+    if (o.geometry?.userData.officeBatch) o.geometry.dispose();
   }
   batch(world);
+  freeze(world);
+  scene.matrixAutoUpdate = false;
   const furniture = group(scene);
+  furniture.matrixAutoUpdate = false;
   // Desk order follows the roster in cutaway mode. In walk mode it follows the room map.
   const seats = [
     [-4.43, -2.59],
@@ -395,6 +466,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
   ];
   // Walk mode uses a central gallery with a separate physical room per role/project.
   // Each room's local origin is the middle of its threshold and negative z points in.
+  let corridor;
   const gallery = group(scene),
     halfHall = 2.5,
     bay = 8.4,
@@ -727,11 +799,12 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     }`,
   });
 
+  glass.forceSinglePass = true;
   const trim = 0x30363a,
     zinc = 0x7a8083,
     aluminum = 0xbec6cc;
   function ceiling(p, x, z, a, b) {
-    const hallway = p === gallery;
+    const hallway = p === corridor;
     panel(p, x, top, z, a, b, hallway ? hallTiles : officeTiles).rotation.x = pi / 2;
     // Flush metallic louvers, a dark gasket, and a diffused lens.
     for (const row of [-1, 1])
@@ -750,7 +823,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     c.fillText(text, x, y, limit);
   }
   function doorTag(r) {
-    return finish(1280, 164, (c, w, h) => {
+    const draw = (c, w, h) => {
       c.fillStyle = gradient(c, h, ["#373f49", "#1f2530", "#151c26"]);
       c.fillRect(0, 0, w, h);
       c.fillStyle = "#ffffff25";
@@ -759,7 +832,14 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
       c.fillRect(193, 33, 6, 98);
       write(c, r.number, 96, 114, 92, r.color, 120, true);
       write(c, r.name.toUpperCase(), 710, 112, 81, "#f7f9ff", 932, true);
-    });
+    };
+    if (!r.sign) r.sign = finish(1280, 164, draw);
+    else {
+      const image = r.sign.map.image;
+      draw(image.getContext("2d"), image.width, image.height);
+      r.sign.map.needsUpdate = true;
+    }
+    return r.sign;
   }
   function wallWindow(p, x, a, material) {
     box(p, x, 2.11, 0.074, a + 0.14, 3.39, 0.134, trim);
@@ -1027,6 +1107,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
       const hit = new T.Mesh(boxGeo, mat(white));
       hit.position.copy(p.localToWorld(new T.Vector3(0, 2.265, -depth + 0.321)));
       hit.scale.set(0.16, 3.04, 5.92);
+      r.hit = hit;
       hit.userData.slug = r.id;
       hit.updateMatrixWorld();
       boardHits.push(hit);
@@ -1088,10 +1169,29 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     }
     room.screen.map.needsUpdate = true;
   }
+  // Floor changes can often reuse the same GPU buffers and canvas textures.
+  // Only four department IDs select custom furniture in interiorRoom.
+  const decor = (id) => (["growth", "operations", "research", "product"].includes(id) ? id : "");
   function buildGallery(entries) {
-    gallery.traverse((o) => {
-      if (o.isInstancedMesh) o.dispose();
-    });
+    if (
+      corridor &&
+      entries.length === rooms.length &&
+      entries.every((e, i) => {
+        const r = rooms[i];
+        return r.kind === e.kind && r.color === e.color && decor(r.id) === decor(e.id);
+      })
+    ) {
+      entries.forEach((entry, i) => {
+        const r = rooms[i];
+        if (entry.name === r.name && entry.id === r.id) return;
+        Object.assign(r, entry);
+        if (r.hit) r.hit.userData.slug = r.id;
+        r.screenKey = undefined;
+        doorTag(r);
+      });
+      return;
+    }
+    gallery.traverse(releaseBatch);
     gallery.clear();
     galleryMaterials.forEach((m) => {
       m.map.dispose();
@@ -1116,27 +1216,41 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
         blocks: [],
       };
     });
-    rooms.forEach(interiorRoom);
+    rooms.forEach((room) => {
+      interiorRoom(room);
+      batch(room.frame);
+      const x = room.side * halfHall,
+        z = room.z;
+      room.bounds = new T.Box3(
+        new T.Vector3(Math.min(x, x + room.side * depth) - 0.24, -0.2, z - bay / 2 - 0.15),
+        new T.Vector3(Math.max(x, x + room.side * depth) + 0.24, top + 0.2, z + bay / 2 + 0.15),
+      );
+      room.opening = new T.Box3(
+        new T.Vector3(x - 0.23, 0, z - bay / 2),
+        new T.Vector3(x + 0.23, top, z + bay / 2),
+      );
+    });
+    corridor = group(gallery);
     for (let i = 0; i < rows; i++) {
       const z = halfLength - (i + 0.5) * bay;
-      floorPanel(gallery, 0, z, halfHall * 2, bay, stone);
-      ceiling(gallery, 0, z, halfHall * 2, bay);
+      floorPanel(corridor, 0, z, halfHall * 2, bay, stone);
+      ceiling(corridor, 0, z, halfHall * 2, bay);
       for (let s of [-1, 1]) {
         const x = s * 1.82;
-        box(gallery, x, 4.137, z, 0.183, 0.156, bay, trim);
-        box(gallery, x, 4.049, z, 0.07, 0.012, bay, luminous(0xf8fcff));
-        box(gallery, s * 2.34, 4.112, z, 0.32, 0.216, bay, trim);
-        box(gallery, s * 2.307, 3.998, z, 0.093, 0.012, bay, luminous(0xffe4c4));
+        box(corridor, x, 4.137, z, 0.183, 0.156, bay, trim);
+        box(corridor, x, 4.049, z, 0.07, 0.012, bay, luminous(0xf8fcff));
+        box(corridor, s * 2.34, 4.112, z, 0.32, 0.216, bay, trim);
+        box(corridor, s * 2.307, 3.998, z, 0.093, 0.012, bay, luminous(0xffe4c4));
       }
       if (!rooms[i * 2 + 1]) {
-        const g = group(gallery, halfHall, 0, z);
+        const g = group(corridor, halfHall, 0, z);
         g.rotation.y = -pi / 2;
         box(g, 0, top / 2, 0, bay, top, 0.112, ink);
         wallWindow(g, 0, 7.32, skylines[2]);
       }
     }
     for (const s of [-1, 1]) {
-      const end = group(gallery, 0, 0, s * halfLength);
+      const end = group(corridor, 0, 0, s * halfLength);
       end.rotation.y = s > 0 ? pi : 0;
       box(end, 0, top / 2, 0, halfHall * 2, top, 0.112, ink);
       wallWindow(end, 0, 4.51, skylines[1]);
@@ -1144,7 +1258,8 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
       panel(end, 0, 3.055, 0.317, 3.512, 0.878, board);
       for (const sign of [-1, 1]) greenery(end, sign * 1.993, 0, 0.52, 0.79);
     }
-    batch(gallery);
+    batch(corridor);
+    freeze(gallery);
   }
   function arrangeDesks() {
     for (const [i, d] of desks.entries()) {
@@ -1152,6 +1267,8 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
       // Place monitors away from the approach down the corridor. The local
       // reflection must not mirror the words on either side of the display.
       const facing = walking ? room.side : 1;
+      d.room = room;
+      d.root.matrixAutoUpdate = true;
       d.root.scale.x = facing;
       d.faces.forEach((f) => (f.scale.x = 1.205 * facing));
       d.root.rotation.y = walking ? room.frame.rotation.y : 0;
@@ -1174,7 +1291,11 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
         listening: 0,
         document: 0,
       };
+      d.pose = d.seat;
       d.target.updateMatrixWorld();
+      d.root.updateMatrixWorld(true);
+      d.root.matrixAutoUpdate = false;
+      d.stationary.matrixWorldAutoUpdate = false;
     }
     if (walking) {
       motion.reset(rooms, desks);
@@ -1333,7 +1454,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     label.textContent = item.short;
     label.dataset.agent = item.slug;
     label.title = "Inspect " + item.name;
-    label.onclick = () => onInspect(item.slug);
+    label.onclick = () => onInspect(label.dataset.agent);
     container.append(label);
     labels.push(label);
     return {
@@ -1392,13 +1513,17 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
       if (directing) finishTour();
       buildGallery(entries);
       layoutKey = layout;
-      if (walking) roomView();
+      if (walking) {
+        focus = lastAim = null;
+        onAim();
+        roomView();
+      }
     }
     for (const project of projects.slice(0, 3)) {
       const room = rooms.find((r) => r.id === "project:" + project.id);
       if (room) wallReport(room, project);
     }
-    const sig = people.map((a) => a.slug + " " + a.color + " " + a.short).join("/");
+    const sig = JSON.stringify(people.map((a, i) => [team.roleFor(a.slug, i), a.color]));
     if (sig !== signature) {
       labels.forEach((el) => el.remove());
       labels = [];
@@ -1408,10 +1533,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
         d.display.map.dispose();
         d.display.dispose();
       });
-      furniture.traverse((o) => {
-        if (o.isInstancedMesh) o.dispose();
-        if (o.geometry?.type === "TorusGeometry") o.geometry.dispose();
-      });
+      furniture.traverse(releaseBatch);
       furniture.clear();
       desks = people.map(workstation);
       // Keep each chair and monitor attached to the same desk in both layouts.
@@ -1422,10 +1544,20 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
       renderer.shadowMap.needsUpdate = true;
       signature = sig;
       arrangeDesks();
-    } else if (changed) arrangeDesks();
+    } else if (changed) {
+      desks.forEach((d, i) => {
+        d.slug = d.label.dataset.agent = d.contact.userData.slug = d.target.userData.slug = people[i].slug;
+        d.action = d.info = undefined;
+      });
+      arrangeDesks();
+    }
     selected = current;
     desks.forEach((d, i) => {
       const a = people[i];
+      if (d.short !== a.short) {
+        d.label.textContent = a.short;
+        d.action = d.info = undefined;
+      }
       screen(d, a);
       d.active = a.active;
       d.short = a.short;
@@ -1468,6 +1600,112 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     const hit = ray.intersectObjects(objects, false)[0];
     return hit?.object.userData.slug;
   }
+  // Only change internal resolution on sustained frame pressure. Resize never
+  // changes CSS pixels, hit targets or the camera's FOV. Keep Auto conservative
+  // on HiDPI laptops and expose Native for screenshot or visual comparisons.
+  const meter = document.createElement("output");
+  meter.className = "frame-meter";
+  meter.setAttribute("aria-hidden", "true");
+  meter.hidden = true;
+  container.append(meter);
+  const optionsPanel = document.getElementById("modal");
+  const settings = ["auto", "native", "eco"];
+  let quality = "auto",
+    level = 1;
+  try {
+    const saved = localStorage.getItem("office.graphics");
+    if (settings.includes(saved)) quality = saved;
+  } catch {} // Offline files and private windows may disallow storage.
+  let frames = 0,
+    windowStart = 0,
+    pressured = 0,
+    headroom = 0,
+    lastActiveFrame = 0,
+    lastInput = 0;
+  function resolution() {
+    const maximum = Math.min(devicePixelRatio, 1.8);
+    const cap = quality === "eco" ? 875000 : 2350000;
+    const ratio =
+      quality === "native"
+        ? maximum
+        : Math.min(quality === "eco" ? 1 : 1.5, maximum, Math.sqrt(cap / Math.max(1, w * h))) * level;
+    if (Math.abs(renderer.getPixelRatio() - ratio) > 0.001) renderer.setPixelRatio(ratio);
+  }
+  function observeFrames(t, interactive) {
+    const continuous = interactive && lastActiveFrame > 0 && t - lastActiveFrame < 0.35;
+    if (!continuous) {
+      frames = 0;
+      windowStart = t;
+    }
+    lastActiveFrame = interactive ? t : 0;
+    if (!interactive) {
+      if (!meter.hidden) meter.textContent = "Idle  ·  " + canvas.width + " × " + canvas.height;
+      return;
+    }
+    if (!continuous) return;
+    frames++;
+    const elapsed = t - windowStart;
+    if (elapsed < 0.72) return;
+    const fps = frames / elapsed;
+    if (!meter.hidden)
+      meter.textContent =
+        Math.round(fps) + " fps  ·  " + canvas.width + " × " + canvas.height + "  ·  " + quality;
+    frames = 0;
+    windowStart = t;
+    if (quality === "native") return;
+    const floor = quality === "eco" ? 0.62 : 0.72;
+    pressured = fps < 48 ? pressured + 1 : 0;
+    headroom = fps > 57 ? headroom + 1 : 0;
+    let next = level;
+    if (pressured >= 2) next = Math.max(floor, level - 0.1);
+    else if (headroom >= 6) next = Math.min(1, level + 0.08);
+    if (Math.abs(next - level) > 0.001) {
+      pressured = headroom = 0;
+      level = next;
+      resolution();
+    }
+  }
+  function syncOptions() {
+    const option = optionsPanel.querySelector("#render-quality"),
+      toggle = optionsPanel.querySelector("#render-meter");
+    if (option) option.value = quality;
+    if (toggle) toggle.checked = !meter.hidden;
+  }
+  new MutationObserver(syncOptions).observe(optionsPanel, {
+    attributes: true,
+    attributeFilter: ["open"],
+    childList: true,
+    subtree: true,
+  });
+  optionsPanel.addEventListener("change", (e) => {
+    if (e.target.id === "render-quality" && settings.includes(e.target.value)) {
+      quality = e.target.value;
+      level = quality === "eco" ? 0.85 : 1;
+      pressured = headroom = 0;
+      try {
+        localStorage.setItem("office.graphics", quality);
+      } catch {}
+      resolution();
+    } else if (e.target.id === "render-meter") {
+      meter.hidden = !e.target.checked;
+    } else return;
+    dirty = true;
+  });
+  if (quality === "eco") level = 0.85;
+  function wake() {
+    if (clock.elapsedTime - lastInput > 12) dirty = true;
+    lastInput = clock.elapsedTime;
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      wake();
+      dirty = true;
+      lastActiveFrame = 0;
+    }
+  });
+  canvas.addEventListener("pointermove", wake, { passive: true });
+  canvas.addEventListener("pointerdown", wake, { passive: true });
+  window.addEventListener("keydown", wake);
   function position() {
     // Fit the projected extents of the cutaway. The open front has no upper wall.
     const corners = [];
@@ -1499,6 +1737,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
   new ResizeObserver(() => {
     w = Math.max(1, container.clientWidth);
     h = Math.max(1, container.clientHeight);
+    resolution();
     renderer.setSize(w, h, false);
     position();
   }).observe(container);
@@ -1511,6 +1750,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     focus = null;
     lastRoom = undefined;
     world.visible = !walking;
+    for (const d of desks) d.root.visible = true;
     gallery.visible = walking;
     renderer.shadowMap.enabled = !walking;
     if (switching) arrangeDesks();
@@ -1615,7 +1855,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     eye.position.y = 1.842 + (reduce ? 0 : 0.026 * walkAmount * Math.sin(8 * stepDistance));
     eye.rotation.set(tilt, heading, reduce ? 0 : walkAmount * 0.006 * Math.sin(4 * stepDistance), "YXZ");
     eye.updateMatrixWorld();
-    focus = pick(new T.Vector2());
+    focus = pick(reticle);
     if (lastAim !== focus) {
       lastAim = focus;
       onAim(focus);
@@ -1662,6 +1902,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     follow.textContent = "Watch team";
     position();
     roomView();
+    for (const d of desks) d.pose = d.seat;
     motion.reset(rooms, desks);
     for (const event of queued.splice(0)) motion.dispatch(event);
     dirty = true;
@@ -1679,17 +1920,24 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     focus = lastAim = null;
     dirty = true;
   }
+  let previousEvents;
   function events(list, cursor) {
     const replay = Number.isFinite(cursor);
     const seeking = replay && (cursor < replayClock || cursor - replayClock > 8000);
-    const current = new Set(list.map((e) => e.phase + e.id));
+
     if (seeking) {
       queued.length = 0;
       if (walking && !directing) motion.reset(rooms, desks);
     }
     if (replay && !seeking && !directing && walking && replayClock !== undefined) {
+      if (cursor !== replayClock && motion.busy()) dirty = true;
       motion.tick((cursor - replayClock) / 1000);
     }
+    replaying = replay;
+    replayClock = cursor;
+    if (list === previousEvents) return;
+    previousEvents = list;
+    const current = new Set(list.map((e) => e.phase + e.id));
     if (observed && !seeking)
       for (const e of list) {
         if (!observed.has(e.phase + e.id)) {
@@ -1702,10 +1950,30 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
         }
       }
     observed = current;
-    replaying = replay;
-    replayClock = cursor;
   }
 
+  // Occlusion at the solid side walls. Project a conservative bound through
+  // the entire glass front, not just the door used for interactions.
+  function behindWall(r, x, z, radius) {
+    if (!r) return false;
+    const gap = halfHall - r.side * eye.position.x;
+    const back = x * r.side - halfHall - radius;
+    if (back <= 0 || gap < 0) return false;
+    const side = Math.abs(eye.position.z - r.z) - bay / 2;
+    return side > 0 && side * back > gap * (bay / 2 + Math.abs(z - r.z) + radius);
+  }
+  function visibility() {
+    const area = roomAt(eye.position);
+    const hallVisible = !area || frustum.intersectsBox(area.opening);
+    corridor.visible = hallVisible;
+    for (const room of rooms) {
+      const otherSide = !area || room.side !== area.side || Math.abs(eye.position.x) < halfHall + 0.25;
+      room.frame.visible = area === room || (hallVisible && otherSide && frustum.intersectsBox(room.bounds));
+    }
+    for (const d of desks) {
+      d.root.visible = d.room.frame.visible && !behindWall(d.room, d.x, d.z, 2);
+    }
+  }
   function animate() {
     if (!canvas.isConnected) return;
     requestAnimationFrame(animate);
@@ -1713,9 +1981,20 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     const t = clock.elapsedTime;
     if (document.hidden) return;
     const active = desks.some((d) => d.active);
-    const moving = walking && (motion.busy() || directing || walkAmount > 0.01 || t - pointed < 0.74);
-    if (!dirty && !keys.size && !(moving || (active && !reduce)) && (reduce || t - last < 0.092)) return;
-    const dt = Math.min(0.15, t - lastTime);
+    const moving =
+      walking &&
+      (directing ||
+        walkAmount > 0.01 ||
+        t - pointed < 0.74 ||
+        (motion.busy() && (!replaying || document.body.classList.contains("playing"))));
+    const interactive = !!(keys.size || moving || pointer?.moved);
+    if (interactive || dirty || active) lastInput = t;
+    // Don't spend GPU time redrawing an unattended office. This only suspends
+    // idle animation. Live work, input and scene changes wake the renderer.
+    if (!dirty && !interactive && (reduce || t - lastInput > 12 || t - last < (active ? 0.032 : 0.083)))
+      return;
+    observeFrames(t, interactive);
+    const dt = Math.min(0.15, delta);
     lastTime = t;
     last = t;
     if (walking) {
@@ -1750,6 +2029,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     const camera = walking ? eye : iso;
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    if (walking) visibility();
     indicator.visible = false;
     const used = [];
     for (const [i, d] of desks.entries()) {
@@ -1767,7 +2047,21 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
         Math.abs(p.z - eye.position.z) < 3.98;
       d.actor.person.visible =
         onStage && (!walking || frustum.intersectsSphere(vol.set(d.contact.position, 1.45)));
-      if (d.actor.person.visible)
+      if (
+        d.actor.person.visible &&
+        walking &&
+        p.seated === 1 &&
+        (!d.room.frame.visible || behindWall(d.room, p.x, p.z, 0.6))
+      )
+        d.actor.person.visible = false;
+      if (d.actor.person.visible) {
+        const focal = h * 0.5 * camera.projectionMatrix.elements[5];
+        const size =
+          quality === "native"
+            ? Infinity
+            : (focal * d.actor.height) /
+              (walking ? Math.max(0.1, d.contact.position.distanceTo(eye.position)) : 1);
+        d.actor.detail(size);
         d.actor.pose(
           p,
           reduce && !moving ? 0 : t,
@@ -1775,6 +2069,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
           highlighted || (directing && !p.peer),
           d.root.scale.x,
         );
+      }
       d.anchor.set(p.x, d.actor.height + 0.18 - 0.4 * p.seated, p.z);
       const tag =
         p.speaking > 0.5 ? "Speaking" : p.listening > 0.5 ? "Listening" : p.traveling ? "Walking" : "";
@@ -1799,7 +2094,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
         if (used.some(([x, y]) => Math.abs(x - u) < 120 && Math.abs(y - b) < 34)) hide = true;
         else used.push([u, b]);
       }
-      d.label.hidden = hide;
+      if (d.label.hidden !== hide) d.label.hidden = hide;
       if (!hide)
         d.label.style.transform =
           "translate(" + Math.round(u) + "px," + Math.round(b) + "px) translate(-50%,-95%)";

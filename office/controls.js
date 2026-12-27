@@ -5,6 +5,8 @@ window.makeDesk = function ({
   saved,
   escape: esc,
   bySlug,
+  cards,
+  colleagues,
   time,
   at,
   avatar,
@@ -49,16 +51,30 @@ window.makeDesk = function ({
     report().board &&
     report().projectsAvailable !== false &&
     !state().stale;
-  const actions = () => (ledger()?.jobs || []).filter((j) => Date.parse(j.at) <= state().now);
-  const task = (id) => state().tasks.find((t) => t.id === id);
-  const decision = (t) =>
-    (ledger()?.approvals || []).find(
-      (d) => d.taskId === t.id && d.version === t.version && Date.parse(d.at) <= state().now,
-    );
+  // Snapshot-local indexes. Never carry an approval over to a new report version.
   const projects = () => report().projects || [];
-  const projectName = (id) => projects().find((p) => p.id === id)?.name || "Project";
+  let jobs = [],
+    projectIds = new Map(),
+    managers = new Set();
+  const decisions = new Map();
+  function index() {
+    const { people, now, taskIds } = state();
+    managers = new Set(people.map((a) => a.manager).filter(Boolean));
+    projectIds = new Map(projects().map((p) => [p.id, p]));
+    const log = ledger();
+    jobs = (log?.jobs || []).filter((j) => Date.parse(j.at) <= now);
+    decisions.clear();
+    for (const d of log?.approvals || []) {
+      if (!decisions.has(d.taskId) && taskIds.get(d.taskId)?.version === d.version && Date.parse(d.at) <= now)
+        decisions.set(d.taskId, d);
+    }
+  }
+  const actions = () => jobs;
+  const task = (id) => state().taskIds.get(id);
+  const decision = (t) => decisions.get(t.id);
+  const projectName = (id) => projectIds.get(id)?.name || "Project";
   const name = (slug) => bySlug(slug)?.name || slug;
-  const manager = (slug) => state().people.some((p) => p.manager === slug);
+  const manager = (slug) => managers.has(slug);
   const tags = {
     chat: "Conversation",
     assign: "Assignment",
@@ -96,8 +112,8 @@ window.makeDesk = function ({
     );
   }
   function chooseProject() {
-    if (!projects().some((p) => p.id === project)) {
-      project = projects().find((p) => p.id === report().defaultProjectId)?.id || projects()[0]?.id || "";
+    if (!projectIds.has(project)) {
+      project = projectIds.get(report().defaultProjectId)?.id || projects()[0]?.id || "";
     }
     return project;
   }
@@ -106,14 +122,10 @@ window.makeDesk = function ({
     wing = Math.min(wing, Math.max(0, Math.ceil(projects().length / 3) - 1));
     return projects()
       .slice(wing * 3, wing * 3 + 3)
-      .map((p) => ({ ...p, tasks: state().tasks.filter((t) => t.projectId === p.id) }));
+      .map((p) => ({ ...p, tasks: state().byProject.get(p.id) || [] }));
   }
   function roomName(id) {
-    return id === "hall"
-      ? "Main corridor"
-      : id?.startsWith("project:")
-        ? projectName(id.slice(8))
-        : name(id);
+    return id === "hall" ? "Main corridor" : id?.startsWith("project:") ? projectName(id.slice(8)) : name(id);
   }
   function locate(id) {
     room = id || "hall";
@@ -133,6 +145,7 @@ window.makeDesk = function ({
       jumpButton("hall", "Main hall") +
       "</div>" +
       '<div class="room-list">' +
+      colleagues() +
       title("Departments") +
       visible
         .map(
@@ -152,22 +165,20 @@ window.makeDesk = function ({
       (enabled() ? button("newproject", "1", "+ Project", "smallbtn") : "") +
       "</div>" +
       '<div class="stack">' +
-      all
-        .map((p) => {
-          const n = state().tasks.filter((t) => t.projectId === p.id).length;
-          return (
-            '<div class="roomrow"><button class="roomproject" data-showproject="' +
-            esc(p.id) +
-            '"><strong>' +
-            esc(p.name) +
-            "</strong><small>" +
-            n +
-            " tasks</small></button>" +
-            jumpButton("project:" + p.id, "Enter") +
-            "</div>"
-          );
-        })
-        .join("") +
+      cards("projects", all, (p) => {
+        const n = (state().byProject.get(p.id) || []).length;
+        return (
+          '<div class="roomrow"><button class="roomproject" data-showproject="' +
+          esc(p.id) +
+          '"><strong>' +
+          esc(p.name) +
+          "</strong><small>" +
+          n +
+          " tasks</small></button>" +
+          jumpButton("project:" + p.id, "Enter") +
+          "</div>"
+        );
+      }) +
       (all.length ? "" : empty("No project has been loaded from the board.")) +
       "</div>" +
       (all.length > 3 ? hint("Enter a project to visit its three-room wing.") : "") +
@@ -175,7 +186,7 @@ window.makeDesk = function ({
     );
   }
   function projectView(id, taskCard) {
-    const list = state().tasks.filter((t) => t.projectId === id);
+    const list = state().byProject.get(id) || [];
     const gm = state().people.find((p) => manager(p.slug));
     return (
       button("tab", "rooms", "‹  All rooms", "back") +
@@ -185,7 +196,7 @@ window.makeDesk = function ({
       "</h2>" +
       '<div class="stack">' +
       (gm && enabled() ? button("goalfor", id, "Give " + name(gm.slug) + " a goal", "go") : "") +
-      (list.map((t) => taskCard(t)).join("") || empty("No work on this project yet.")) +
+      (cards("project", list, (t) => taskCard(t)) || empty("No work on this project yet.")) +
       "</div>"
     );
   }
@@ -260,7 +271,7 @@ window.makeDesk = function ({
     return (
       '<h2>Activity</h2><div class="stack">' +
       (done.length ? button("inbox", "1", "Review completed work (" + done.length + ")", "soft") : "") +
-      (roots.map((j) => jobCard(j)).join("") ||
+      (cards("activity", roots, (j) => jobCard(j)) ||
         empty(
           "Talk to an agent, assign a task or give the manager a goal. Your requests will appear here.",
         )) +
@@ -732,9 +743,7 @@ window.makeDesk = function ({
       return (
         button("tab", "activity", "‹  Activity", "back") +
         '<h2>Pending review</h2><div class="stack">' +
-        (counts()
-          .done.map((t) => taskCard(t))
-          .join("") || empty("All caught up.")) +
+        (cards("inbox", counts().done, (t) => taskCard(t)) || empty("All caught up.")) +
         "</div>"
       );
     if (tab === "rooms") return rooms();
@@ -756,6 +765,7 @@ window.makeDesk = function ({
     inspect(id);
   }
   return {
+    index,
     headers,
     launch,
     enabled,

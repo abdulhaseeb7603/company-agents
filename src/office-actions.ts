@@ -1,7 +1,7 @@
 // Local operator commands. Only this module, never an agent, can enqueue work
 // on the founder's behalf. Board completion and founder signoff are distinct.
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, openSync, readFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
@@ -30,7 +30,8 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({ ...review, action: z.literal("revise"), text: message }),
 ]);
 
-type OfficeView = {
+export type OfficeView = {
+  busyAgentIds?: Set<string> | null;
   board: boolean;
   agents: { id: string; slug: string; manager?: string; status: string }[];
   projects: { id: string; name: string }[];
@@ -62,6 +63,14 @@ type Job = {
   error?: string;
   routing?: string;
 };
+export type DispatchCheck = {
+  company: string;
+  agentMap: Record<string, string>;
+  active: Job[];
+  queued: boolean;
+};
+export const approvalCode = /\b(?:owner approved|review|approval(?: code)?)[ :=]+[a-f\d]{12}\b/i;
+
 type Approval = {
   taskId: string;
   version: string;
@@ -72,7 +81,9 @@ type Approval = {
 export type ControlState = { jobs: Job[]; approvals: Approval[] };
 type Ledger = ControlState & {
   requests: Record<string, { digest: string; id: string }>;
+  // Compatibility with ledgers saved by the original single-slot dispatcher.
   lease?: { id: string; since: number; incompleteSince?: number };
+  leases?: Record<string, { since: number; incompleteSince?: number }>;
   busy?: Record<string, number>;
 };
 const settings = z.object({
@@ -94,21 +105,30 @@ function block(job: Job, reason: string) {
   job.error = reason;
 }
 
-function member(config: Context, view: OfficeView, slug: string) {
-  return view.agents.find((a) => a.slug === slug && a.id === config.state.agentMap[slug]);
+// Resolve against both the configured mapping and the current board. Building the
+// index once prevents a full roster scan for every queued desk or direct report.
+function directory(config: Context, view: OfficeView) {
+  const agents = new Map(
+    view.agents.filter((a) => a.id === config.state.agentMap[a.slug]).map((a) => [a.slug, a]),
+  );
+  const projects = new Map(view.projects.map((p) => [p.id, p]));
+  const tasks = new Map(view.tasks.map((t) => [t.id, t]));
+  const roles = new Map(config.template.agents.map((a) => [a.slug, a]));
+  const teams = new Map<string, Context["template"]["agents"]>();
+  for (const a of roles.values()) {
+    const manager = a.reportsTo;
+    if (!manager || a.slug === manager || agents.get(a.slug)?.manager !== manager) continue;
+    const team = teams.get(manager) ?? [];
+    if (team.length < 24) team.push(a);
+    teams.set(manager, team);
+  }
+  return { agents, projects, tasks, roles, reports: (manager: string) => teams.get(manager) ?? [] };
 }
-function reports(config: Context, view: OfficeView, manager: string) {
-  return config.template.agents
-    .filter(
-      (a) =>
-        a.slug !== manager && a.reportsTo === manager && member(config, view, a.slug)?.manager === manager,
-    )
-    .slice(0, 24);
-}
+type Directory = ReturnType<typeof directory>;
 
-function prompt(job: Job, data: Ledger, config: Context, view: OfficeView) {
-  const project = view.projects.find((p) => p.id === job.projectId)?.name;
-  const role = config.template.agents.find((a) => a.slug === job.slug);
+function prompt(job: Job, data: Ledger, index: Directory, view: OfficeView) {
+  const project = index.projects.get(job.projectId)?.name;
+  const role = index.roles.get(job.slug);
   const header = "[Office " + job.action + " " + job.id + "]\n";
   const details = { project, role: role?.goals[0], founder: job.text };
   // Ground a desk conversation in actual project work. Never import unrelated
@@ -144,7 +164,7 @@ function prompt(job: Job, data: Ledger, config: Context, view: OfficeView) {
       );
     }
     case "goal": {
-      const team = reports(config, view, job.slug);
+      const team = index.reports(job.slug);
       const roles = Object.fromEntries(team.map((a) => [a.slug, a.goals.join(" ").slice(0, 210)]));
       return (
         header +
@@ -179,7 +199,7 @@ function prompt(job: Job, data: Ledger, config: Context, view: OfficeView) {
       );
     }
     case "revise": {
-      const original = view.tasks.find((t) => t.id === job.parent)!;
+      const original = index.tasks.get(job.parent!)!;
       return (
         header +
         "Deliver revised work incorporating the founder's feedback. Explain changes.\n" +
@@ -203,8 +223,8 @@ function prompt(job: Job, data: Ledger, config: Context, view: OfficeView) {
 
 // Never treat model output as a command. At most three assignments survive,
 // all for distinct, configured direct reports on this board and this project.
-function delegate(plan: Job, data: Ledger, config: Context, view: OfficeView) {
-  const team = reports(config, view, plan.slug);
+function delegate(plan: Job, data: Ledger, index: Directory) {
+  const team = [...index.reports(plan.slug)];
   if (!team.length) return block(plan, "No direct reports are still available.");
   const raw = plan.result || "";
   const chosen = new Map<string, string>();
@@ -279,7 +299,7 @@ function summarize(data: Ledger, job: Job) {
   }
 }
 
-function checkTask(job: Job, task: Task, data: Ledger, config: Context, view: OfficeView) {
+function checkTask(job: Job, task: Task, data: Ledger, config: Context, index: Directory) {
   // A human note or a message from another desk is not the assigned worker's
   // final answer. Older boards may omit author information entirely.
   const report = task.comments.find(
@@ -290,7 +310,7 @@ function checkTask(job: Job, task: Task, data: Ledger, config: Context, view: Of
   } else if (task.status === "done" && task.version && report?.body.trim()) {
     job.status = "done";
     job.result = report.body.slice(0, 12000);
-    if (job.action === "goal") delegate(job, data, config, view);
+    if (job.action === "goal") delegate(job, data, index);
   } else if (["cancelled", "canceled", "blocked", "failed", "error"].includes(task.status)) {
     block(job, "Paperclip reported " + task.status + ". Inspect the task for details.");
   }
@@ -299,24 +319,50 @@ function checkTask(job: Job, task: Task, data: Ledger, config: Context, view: Of
 
 export function officeActions(
   dir: string,
-  read: (force?: boolean) => Promise<OfficeView>,
+  read: (force?: boolean, taskId?: string, check?: DispatchCheck) => Promise<OfficeView>,
   getClient?: () => Promise<PaperclipClient>,
+  concurrency = Number(process.env.COMPANY_AGENTS_CONCURRENCY ?? "1"),
 ) {
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 12) {
+    throw Error("COMPANY_AGENTS_CONCURRENCY must be an integer from 1 to 12.");
+  }
   const path = join(dir, "office.sqlite");
-  const context = () => settings.parse(JSON.parse(readFileSync(join(dir, "runtime.json"), "utf8")));
+  let current: { raw: string; config: Context } | undefined;
+  const context = () => {
+    const raw = readFileSync(join(dir, "runtime.json"), "utf8");
+    if (current?.raw !== raw) current = { raw, config: settings.parse(JSON.parse(raw)) };
+    return current.config;
+  };
+  let lastRead: { company: string; raw: string; state: Ledger } | undefined;
   // Keep transactions synchronous. Persist both the request receipt and any
   // enqueued job before the first board write. Never hold SQLite across I/O.
   function transact<T>(company: string, fn: (state: Ledger) => T, write = true): T {
-    closeSync(openSync(path, "a", 0o600));
-    chmodSync(path, 0o600);
-    const db = new DatabaseSync(path);
+    if (write) {
+      closeSync(openSync(path, "a", 0o600));
+      chmodSync(path, 0o600);
+    } else if (!existsSync(path)) {
+      return fn({ jobs: [], approvals: [], requests: {} });
+    }
+    const db = new DatabaseSync(path, { readOnly: !write });
     try {
-      db.exec(
-        "PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS office(company TEXT PRIMARY KEY, data TEXT NOT NULL)",
-      );
+      db.exec("PRAGMA busy_timeout=3000");
+      if (write) db.exec("CREATE TABLE IF NOT EXISTS office(company TEXT PRIMARY KEY, data TEXT NOT NULL)");
+      else if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='office'").get()) {
+        // Another controller may still be initializing a new file.
+        return fn({ jobs: [], approvals: [], requests: {} });
+      }
       db.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
       const old = db.prepare("SELECT data FROM office WHERE company=?").get(company);
-      const state: Ledger = old ? JSON.parse(String(old.data)) : { jobs: [], approvals: [], requests: {} };
+      const raw = old && String(old.data);
+      // Compare the exact SQLite value across processes. Never use cached state
+      // for a write transaction, even on an apparently unchanged disk.
+      const cached = !write && lastRead?.company === company && lastRead.raw === raw;
+      const state: Ledger = cached
+        ? lastRead!.state
+        : raw
+          ? JSON.parse(raw)
+          : { jobs: [], approvals: [], requests: {} };
+      if (!write && raw && !cached) lastRead = { company, raw, state };
       const result = fn(state);
       if (write) {
         const next = JSON.stringify(state);
@@ -331,7 +377,15 @@ export function officeActions(
   }
 
   async function snapshot(): Promise<ControlState> {
-    return transact(context().state.companyId, ({ jobs, approvals }) => ({ jobs, approvals }), false);
+    // Do not lend mutable references to the private read cache.
+    return transact(
+      context().state.companyId,
+      ({ jobs, approvals }) => ({
+        jobs: jobs.map((job) => ({ ...job })),
+        approvals: approvals.map((approval) => ({ ...approval })),
+      }),
+      false,
+    );
   }
   async function submit(input: unknown): Promise<{ id: string }> {
     const parsed = command.safeParse(input);
@@ -339,7 +393,8 @@ export function officeActions(
     const cmd = parsed.data;
     if (
       cmd.text &&
-      /#control=|\bBearer +|--approve[= ]|\b(?:password|api[_-]?key|access[_-]?token)[:=]/i.test(cmd.text)
+      (approvalCode.test(cmd.text) ||
+        /#control=|\bBearer +|--approve[= ]|\b(?:password|api[_-]?key|access[_-]?token)[:=]/i.test(cmd.text))
     ) {
       reject("Remove credentials and approval codes before submitting.");
     }
@@ -353,14 +408,16 @@ export function officeActions(
     };
     const receipt = transact(company, duplicate, false);
     if (receipt) return { id: receipt };
-    const view = await read(true);
+    // Only the exact report under review requires an uncached thread.
+    const view = "taskId" in cmd ? await read(true, cmd.taskId) : await read();
+    const index = directory(config, view);
     if (!view.board) reject("Connect the private board before submitting work.");
     return transact(company, (data) => {
       const replay = duplicate(data);
       if (replay) return { id: replay };
       let id: string;
       if (cmd.action === "approve" || cmd.action === "revise") {
-        const task = view.tasks.find((t) => t.id === cmd.taskId);
+        const task = index.tasks.get(cmd.taskId);
         if (
           !task ||
           task.status !== "done" ||
@@ -373,7 +430,7 @@ export function officeActions(
           reject("This report version already has a founder decision.");
         id = task.id;
         if (cmd.action === "revise") {
-          if (!task.projectId || !member(config, view, task.slug))
+          if (!task.projectId || !index.agents.get(task.slug))
             reject("Restore the assigned agent and project before requesting changes.");
           id = queue(data, {
             action: "revise",
@@ -392,9 +449,9 @@ export function officeActions(
           at: new Date().toISOString(),
         });
       } else {
-        if (!view.projects.some((p) => p.id === cmd.projectId)) reject("Select a current company project.");
-        if (!member(config, view, cmd.slug)) reject("Select a configured agent.");
-        if (cmd.action === "goal" && !reports(config, view, cmd.slug).length)
+        if (!index.projects.has(cmd.projectId)) reject("Select a current company project.");
+        if (!index.agents.get(cmd.slug)) reject("Select a configured agent.");
+        if (cmd.action === "goal" && !index.reports(cmd.slug).length)
           reject("Select a manager with direct reports.");
         if (
           cmd.action === "chat" &&
@@ -430,68 +487,92 @@ export function officeActions(
     const company = config.state.companyId;
     const pending = transact(
       company,
-      (data) => data.jobs.some((j) => ["queued", "running", "dispatching"].includes(j.status)),
+      (data) => ({
+        active: data.jobs.filter((j) => j.status === "running" || j.status === "dispatching"),
+        queued: data.jobs.some((j) => j.status === "queued"),
+      }),
       false,
     );
-    if (!pending) return;
-    const view = await read();
+    if (!pending.queued && !pending.active.length) return;
+    const view = await read(false, undefined, { company, agentMap: config.state.agentMap, ...pending });
     if (!view.board) return;
+    const index = directory(config, view);
+    const busyDesks = new Set(
+      view.tasks.filter((t) => ["todo", "in_progress", "running"].includes(t.status)).map((t) => t.slug),
+    );
     const work = transact(company, (data) => {
-      const active = data.jobs.find((j) => j.status === "running" || j.status === "dispatching");
-      if (active) {
-        const task = view.tasks.find((t) =>
-          active.taskId
-            ? t.id === active.taskId
-            : t.description.startsWith("[Office " + active.action + " " + active.id + "]"),
-        );
-        const now = Date.now();
-        const lease = (data.lease ??= { id: active.id, since: now });
+      const leases = (data.leases ??= {});
+      if (data.lease) {
+        const { id, ...lease } = data.lease;
+        leases[id] = lease;
+        delete data.lease;
+      }
+      const now = Date.now();
+      const reserved = new Set<string>();
+      const jobs = new Map(data.jobs.map((j) => [j.id, j]));
+      let activeCount = 0;
+      // Reconcile every durable lease, even if the limit was reduced at restart.
+      for (const active of data.jobs) {
+        if (active.status !== "running" && active.status !== "dispatching") continue;
+        const task = active.taskId
+          ? index.tasks.get(active.taskId)
+          : view.tasks.find((t) =>
+              t.description.startsWith("[Office " + active.action + " " + active.id + "]"),
+            );
+        const lease = (leases[active.id] ??= { since: now });
         if (task) {
           active.taskId = task.id;
           active.status = "running";
-          checkTask(active, task, data, config, view);
+          checkTask(active, task, data, config, index);
         }
         if (active.status === "running" || active.status === "dispatching") {
-          // A final comment may arrive after completion or be unreadable; jobs
-          // can also leave the recent-issues window. Give the board time to
-          // converge, then flag the receipt without reissuing any assignment.
+          // A lost response or a delayed comment only affects its own lease.
           if (!task || task.status === "done") {
             lease.incompleteSince ??= now;
-            if (now - lease.incompleteSince < 60_000) return;
-            block(
-              active,
-              task
-                ? "No verified report arrived. Check Paperclip."
-                : "Could not verify this assignment. Check Paperclip before retrying.",
-            );
+            if (now - lease.incompleteSince >= 60_000)
+              block(
+                active,
+                task
+                  ? "No verified report arrived. Check Paperclip."
+                  : "Could not verify this assignment. Check Paperclip before retrying.",
+              );
           } else {
             delete lease.incompleteSince;
-            if (now - lease.since < 300_000) return;
-            block(active, "The board has not finished reporting. Check the task in Paperclip.");
+            if (now - lease.since >= 300_000)
+              block(active, "The board has not finished reporting. Check the task in Paperclip.");
+          }
+          if (active.status === "running" || active.status === "dispatching") {
+            reserved.add(active.slug);
+            activeCount++;
+            continue;
           }
           summarize(data, active);
         }
-        delete data.lease;
+        delete leases[active.id];
       }
-      // One outstanding office turn per board keeps a single-slot local model
-      // usable. Independent, non-office jobs must also finish at the same desk.
-      for (const job of data.jobs.filter((j) => j.status === "queued")) {
-        const agent = member(config, view, job.slug);
-        const invalid = !view.projects.some((p) => p.id === job.projectId);
+
+      // Claim all slots under the same transaction. Never overlap turns at one
+      // desk, including conversations, independent assignments or revisions.
+      const batch: { job: Job; agentId: string; body: string }[] = [];
+      for (const job of data.jobs) {
+        if (view.busyAgentIds === null || activeCount + batch.length >= concurrency) break;
+        if (job.status !== "queued" || reserved.has(job.slug)) continue;
+        const agent = index.agents.get(job.slug);
+        const invalid = !index.projects.has(job.projectId);
+        const prior = job.parent ? index.tasks.get(job.parent) : undefined;
         const changed =
           job.action === "revise" &&
-          !view.tasks.some(
-            (t) =>
-              t.id === job.parent &&
-              t.status === "done" &&
-              t.slug === job.slug &&
-              t.projectId === job.projectId &&
-              t.version === job.reviewedVersion,
+          !(
+            prior &&
+            prior.status === "done" &&
+            prior.slug === job.slug &&
+            prior.projectId === job.projectId &&
+            prior.version === job.reviewedVersion
           );
-        const manager = data.jobs.find((j) => j.id === job.parent);
+        const manager = job.parent ? jobs.get(job.parent) : undefined;
         const detached =
           job.action === "delegate" &&
-          !(manager && reports(config, view, manager.slug).some((r) => r.slug === job.slug));
+          !(manager && index.reports(manager.slug).some((r) => r.slug === job.slug));
         if (
           !agent ||
           invalid ||
@@ -513,9 +594,8 @@ export function officeActions(
         }
         if (
           ["working", "running"].includes(agent.status) ||
-          view.tasks.some(
-            (t) => t.slug === job.slug && ["todo", "in_progress", "running"].includes(t.status),
-          )
+          busyDesks.has(job.slug) ||
+          view.busyAgentIds?.has(agent.id)
         ) {
           const busy = (data.busy ??= {});
           busy[job.id] ??= Date.now();
@@ -527,14 +607,16 @@ export function officeActions(
           continue;
         }
         if (data.busy) delete data.busy[job.id];
-        const body = prompt(job, data, config, view);
+        const body = prompt(job, data, index, view);
         job.status = "dispatching";
-        data.lease = { id: job.id, since: Date.now() };
-        return { job, agent, body };
+        leases[job.id] = { since: now };
+        reserved.add(job.slug);
+        batch.push({ job, agentId: agent.id, body });
       }
+      if (!Object.keys(leases).length) delete data.leases;
+      return batch;
     });
-    if (!work) return;
-    const { job, agent, body } = work;
+    if (!work.length) return;
     const labels = {
       chat: "Question",
       assign: "Assignment",
@@ -543,32 +625,47 @@ export function officeActions(
       summary: "Manager review",
       revise: "Revision",
     };
+    let client: PaperclipClient;
     try {
-      const client = getClient ? await getClient() : (session ??= await ownerClient(dir));
-      const issue = await client.createIssue(company, {
-        title: (labels[job.action] + " · " + job.text.replace(/\s+/g, " ").slice(0, 100)).replaceAll(
-          "@",
-          "＠",
-        ),
-        description: body.replaceAll("@", "＠"),
-        projectId: job.projectId,
-        assigneeAgentId: agent.id,
-        status: "todo",
-        idempotencyKey: "office-" + job.id,
-        allowDuplicate: true,
-      });
+      client = getClient ? await getClient() : (session ??= await ownerClient(dir));
+    } catch {
+      session = undefined;
+      return;
+    }
+    const receipts = new Map<string, string>();
+    await Promise.all(
+      work.map(async ({ job, agentId, body }) => {
+        try {
+          const issue = await client.createIssue(company, {
+            title: (labels[job.action] + " · " + job.text.replace(/\s+/g, " ").slice(0, 100)).replaceAll(
+              "@",
+              "＠",
+            ),
+            description: body.replaceAll("@", "＠"),
+            projectId: job.projectId,
+            assigneeAgentId: agentId,
+            status: "todo",
+            idempotencyKey: "office-" + job.id,
+            allowDuplicate: true,
+          });
+          receipts.set(job.id, issue.id);
+        } catch {
+          // The board may have accepted a POST before the connection failed.
+          // Recover by marker next tick, never automatically repeat the POST.
+          session = undefined;
+        }
+      }),
+    );
+    if (receipts.size)
       transact(company, (data) => {
-        const owned = data.jobs.find((j) => j.id === job.id)!;
-        if (owned.status === "dispatching") {
-          owned.taskId = issue.id;
-          owned.status = "running";
+        for (const job of data.jobs) {
+          const taskId = receipts.get(job.id);
+          if (taskId && job.status === "dispatching") {
+            job.taskId = taskId;
+            job.status = "running";
+          }
         }
       });
-    } catch {
-      // A transport failure may have happened *after* creation. The next tick
-      // reconciles the private marker. Never automatically repeat a POST.
-      session = undefined;
-    }
   }
   return {
     snapshot,

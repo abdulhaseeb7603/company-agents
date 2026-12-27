@@ -23,7 +23,11 @@ async function optional(file) {
 // Never edit any board budget or silently resume a paused agent.
 export async function usageAccounting(config, key, usage, request = fetch) {
   const unknown = { costStatus: "unpriced" };
-  if (usage.pricing_available) return { costStatus: "estimated" };
+  // ZeroClaw 0.9.1 omits pricing_available on a priced receipt. Preserve
+  // explicit unknowns and never treat a zero-cost hosted response as free.
+  if (usage.pricing_available === true ||
+      (usage.pricing_available === undefined && Number.isFinite(usage.cost_usd) && usage.cost_usd > 0))
+    return { costStatus: "estimated" };
   if (key || usage.cost_usd !== 0 || !/^[\w./:+-]+$/.test(usage.model) || /cloud/i.test(usage.model)) return unknown;
   const local = '[providers.models.ollama.company]\nmodel = ' + JSON.stringify(usage.model)
     + '\nuri = "http://127.0.0.1:11434"';

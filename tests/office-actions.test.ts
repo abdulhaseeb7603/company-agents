@@ -101,8 +101,7 @@ it("keeps turns private to the selected project, assistant, and conversation acr
   await after.submit(send("chat", "product", "What is the pilot?"));
   await after.tick();
   expect(requests[2].description).not.toMatch(/matte/i);
-  if (process.platform !== "win32")
-    expect((await stat(join(dir, "office.sqlite"))).mode & 0o777).toBe(0o600);
+  if (process.platform !== "win32") expect((await stat(join(dir, "office.sqlite"))).mode & 0o777).toBe(0o600);
 });
 
 it("dispatches once for a retried command, queues behind busy desks, and resumes a lost response", async () => {
@@ -153,7 +152,7 @@ it("validates assignments against the current roster and accepts reports only on
   const approval = sign(second.id);
   await ctl.submit(approval);
   expect(await ctl.submit(approval)).toEqual({ id: second.id });
-  expect(read).toHaveBeenCalledWith(true);
+  expect(read).toHaveBeenCalledWith(true, second.id);
   expect((await ctl.snapshot()).approvals).toMatchObject([
     { taskId: "id1", decision: "changes_requested", version: "v2" },
     { taskId: "id2", decision: "approved", version: "v2" },
@@ -272,7 +271,15 @@ it("never retries uncertain submissions without a receipt", async () => {
 });
 
 it("does not send obvious secrets to the model or shared board", async () => {
-  for (const text of ["#control=hidden", "Bearer secret", "--approve abc", "api_key=token"]) {
+  for (const text of [
+    "#control=hidden",
+    "Bearer secret",
+    "--approve abc",
+    "api_key=token",
+    "Review abcdef123456",
+    "Owner approved 123456abcdef",
+    "Approval code: 123456ABCDEF",
+  ]) {
     await expect(ctl.submit(send("chat", "research", text))).rejects.toThrow(OfficeActionError);
   }
   expect((await ctl.snapshot()).jobs).toHaveLength(0);
@@ -327,4 +334,79 @@ it("never overlaps an already occupied desk and can still run an unrelated assig
   await ctl.tick();
   expect((await ctl.snapshot()).jobs.map((j) => j.status)).toEqual(["blocked", "done"]);
   expect(requests).toHaveLength(1);
+});
+
+it("reserves at most one slot per desk across controllers and restarts after a lost receipt", async () => {
+  const parallel = () => officeActions(dir, read, undefined, 2);
+  const first = send("assign", "research", "First study");
+  const next = send("assign", "research", "Second study");
+  const a = parallel(),
+    b = parallel();
+  const [one, retry] = await Promise.all([a.submit(first), b.submit(first)]);
+  expect(one).toEqual(retry);
+  await a.submit(next);
+  await a.submit(send("assign", "product"));
+  await a.submit(send("assign", "operations"));
+  const client = await ownerClient(dir);
+  const post = vi.mocked(client.createIssue);
+  const original = post.getMockImplementation()!;
+  post.mockImplementationOnce(async (...args) => {
+    await original(...args);
+    throw Error("lost response");
+  });
+  await Promise.all([a.tick(), b.tick(), a.tick()]);
+  expect(requests.map((r) => r.assigneeAgentId)).toEqual(["a1", "a2"]);
+  const resumed = parallel();
+  await resumed.tick();
+  const turns = (await resumed.snapshot()).jobs;
+  expect(turns.map((j) => j.status)).toEqual(["running", "queued", "running", "queued"]);
+  expect(turns[0].taskId).toEqual("id1");
+  view.tasks[1].status = "blocked";
+  await resumed.tick();
+  expect(requests.map((r) => r.assigneeAgentId)).toEqual(["a1", "a2", "a4"]);
+  view.tasks[0].status = "blocked";
+  await Promise.all([resumed.tick(), b.tick()]);
+  expect(requests.map((r) => r.assigneeAgentId)).toEqual(["a1", "a2", "a4", "a1"]);
+  expect(requests[3].title).toContain("Second study");
+  expect(post).toHaveBeenCalledTimes(4);
+});
+
+it("joins parallel specialists exactly once after every report or blocker arrives", async () => {
+  ctl = officeActions(dir, read, undefined, 12);
+  await ctl.submit(send("goal", "growth"));
+  await ctl.tick();
+  await finish(
+    JSON.stringify({ research: "Interview one buyer", product: "Draft one pilot", sales: "Qualify lead" }),
+  );
+  expect(requests.map((r) => r.assigneeAgentId)).toEqual(["a0", "a1", "a2", "a3"]);
+  await finish("Sales report");
+  expect(requests.length).toBe(4);
+  view.tasks[1].status = "blocked";
+  view.tasks[2].status = "done";
+  view.tasks[2].comments.push({ at: new Date().toISOString(), body: "Trial design" });
+  await Promise.all([ctl.tick(), officeActions(dir, read, undefined, 12).tick()]);
+  expect(requests.length).toBe(5);
+  expect(requests[4].description).toContain("Sales report");
+  expect(requests[4].description).toContain("Trial design");
+  expect(requests[4].description).toContain("Paperclip reported blocked");
+  await finish("Reviewed");
+  expect((await ctl.snapshot()).jobs.filter((j) => j.action === "summary")).toHaveLength(1);
+});
+
+it("rejects limits outside the explicit bounded range", () => {
+  for (const n of [NaN, Infinity, 0, -1, 1.1, 13]) {
+    expect(() => officeActions(dir, read, undefined, n)).toThrow(/CONCURRENCY/);
+  }
+});
+
+it("keeps idle ticks read-only and isolates cached snapshots from callers", async () => {
+  await ctl.tick();
+  expect(await ctl.snapshot()).toEqual({ jobs: [], approvals: [] });
+  await expect(stat(join(dir, "office.sqlite"))).rejects.toMatchObject({ code: "ENOENT" });
+  await ctl.submit(send());
+  const snapshot = await ctl.snapshot();
+  snapshot.jobs[0].status = "blocked";
+  await ctl.tick();
+  expect(requests).toHaveLength(1);
+  expect((await ctl.snapshot()).jobs[0].status).toBe("running");
 });

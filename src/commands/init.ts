@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import YAML from "yaml";
 import inquirer from "inquirer";
-import { promptProvider } from "../wizard/provider.js";
+import { promptProvider, unattendedProvider } from "../wizard/provider.js";
 import { promptTemplate } from "../wizard/template.js";
 import { generateDockerCompose } from "../generators/docker-compose.js";
 import { createAgentWorkspace, packageRoot, readPersona, type Model } from "../generators/agent-workspace.js";
@@ -74,15 +74,15 @@ async function chooseRuntime(): Promise<Runtime> {
   const template = defaults
     ? CompanyTemplateSchema.parse(YAML.parse(await fs.readFile(path.join(directory, "venture.yaml"), "utf8")))
     : await promptTemplate(directory);
-  const { provider, model, apiKey } = defaults
-    ? { provider: "ollama", model: process.env.COMPANY_AGENTS_MODEL || "qwen3:8b", apiKey: "" }
+  const { apiKey, ...model } = defaults
+    ? unattendedProvider(process.env)
     : await promptProvider();
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const active = defaults ? false : (await inquirer.prompt([{
     type: "confirm", name: "enable", message: "Activate scheduled reviews now (" + timezone + ")? May incur model charges.",
     default: false,
   }])).enable;
-  const runtime: Runtime = { template, model: { provider, model }, timezone, active,
+  const runtime: Runtime = { template, model, timezone, active,
     state: { agentMap: {}, routines: {}, scheduled: {} } };
   await scaffold(runtime, apiKey);
   return runtime;

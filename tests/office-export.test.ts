@@ -19,6 +19,7 @@ const scriptsBeforeReport = [
   "cast/product.js",
   "cast/sales.js",
   "cast/operations.js",
+  "cast/distance.js",
   "people.js",
   "hands.js",
   "movement.js",

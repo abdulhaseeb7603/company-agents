@@ -7,7 +7,13 @@ window.officePeople = function (T, invalidate) {
     Q = () => new T.Quaternion();
   const mix = T.MathUtils.lerp,
     pi = Math.PI;
-  const decode = (s, Type = Uint8Array) => new Type(Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer);
+  function decode(s, Type = Uint8Array) {
+    if (Uint8Array.fromBase64) return new Type(Uint8Array.fromBase64(s).buffer);
+    const raw = atob(s),
+      bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return new Type(bytes.buffer);
+  }
   function load(role) {
     if (assets.has(role)) return assets.get(role);
     const data = cast[role],
@@ -46,13 +52,22 @@ window.officePeople = function (T, invalidate) {
         alphaTest: hair ? 0.33 : 0,
         side: hair || name === "outfit" || name === "eyes" ? T.DoubleSide : T.FrontSide,
       });
-      parts.push({ g, mat });
+      const lower = window.OfficeDistance?.[role]?.[name];
+      let distant = g;
+      if (lower) {
+        distant = new T.BufferGeometry();
+        for (const [attr, buffer] of Object.entries(g.attributes)) distant.setAttribute(attr, buffer);
+        distant.setIndex(new T.BufferAttribute(decode(lower, Uint16Array), 1));
+      }
+      parts.push({ g, mat, distant });
     }
     assets.set(role, parts);
     return parts;
   }
+  const castRoles = Object.keys(cast);
+  const roleFor = (slug, index) => (Object.hasOwn(cast, slug) ? slug : castRoles[index % 5]);
   function make(slug, index) {
-    const role = Object.hasOwn(cast, slug) ? slug : Object.keys(cast)[index % 5];
+    const role = roleFor(slug, index);
     const data = cast[role],
       person = new T.Group(),
       rig = new T.Group();
@@ -75,12 +90,14 @@ window.officePeople = function (T, invalidate) {
     }
     rig.updateMatrixWorld(true);
     const skeleton = new T.Skeleton(Object.values(bones));
-    for (const { g, mat } of load(role)) {
+    const meshes = [];
+    for (const { g, mat, distant } of load(role)) {
       const m = new T.SkinnedMesh(g, mat);
       m.frustumCulled = false;
       m.castShadow = true;
       m.bind(skeleton, new T.Matrix4());
       rig.add(m);
+      if (g !== distant) meshes.push({ m, g, distant });
     }
     person.add(rig);
     rig.scale.setScalar(scale);
@@ -117,6 +134,14 @@ window.officePeople = function (T, invalidate) {
       m.position.set(i ? 0 : -0.035, 0.139 - i * 0.033, 0);
       paper.add(m);
     }
+    let low = false;
+    function detail(projectedHeight) {
+      // Hysteresis keeps meshes stable at the boundary in a moving camera.
+      const next = projectedHeight < (low ? 184 : 148);
+      if (low === next) return;
+      low = next;
+      for (const part of meshes) part.m.geometry = low ? part.distant : part.g;
+    }
     const worldQ = {};
     for (const n of names) worldQ[n] = Q();
     // These rotations refer to the character's rest axes, so a planted foot
@@ -125,9 +150,16 @@ window.officePeople = function (T, invalidate) {
       worldQ[n].copy(q);
       bones[n].quaternion.copy(worldQ[parent[n]]).invert().multiply(q);
     }
+    const limb = V(),
+      direction = V(),
+      rotation = Q(),
+      palm = Q(),
+      wristTurn = Q(),
+      foot = new T.Euler(),
+      hand = V();
     function aim(n, child, x, y, z) {
-      const from = points[child].clone().sub(points[n]).normalize();
-      orient(n, Q().setFromUnitVectors(from, V(x, y, z).normalize()));
+      const from = limb.subVectors(points[child], points[n]).normalize();
+      orient(n, rotation.setFromUnitVectors(from, direction.set(x, y, z).normalize()));
     }
     function pose(p, t, active, focus, sign = 1) {
       person.position.set(p.x, 0, p.z);
@@ -181,7 +213,7 @@ window.officePeople = function (T, invalidate) {
         aim(knee, ankle, 0.008 * s, -Math.cos(bend), Math.sin(bend));
         orient(
           ankle,
-          Q().setFromEuler(new T.Euler(walk * (0.4 * Math.max(0, contact) - 0.15 * swing), s * 0.03, 0)),
+          rotation.setFromEuler(foot.set(walk * (0.4 * Math.max(0, contact) - 0.15 * swing), s * 0.03, 0)),
         );
         const shoulder = "upperarm01" + suffix,
           elbow = "lowerarm01" + suffix,
@@ -201,10 +233,10 @@ window.officePeople = function (T, invalidate) {
           giving * 0.32;
         aim(shoulder, elbow, s * (0.234 + 0.093 * lift), -Math.cos(upper), Math.sin(upper));
         aim(elbow, wrist, s * (0.06 - 0.375 * sitting - 0.247 * lift), -Math.cos(lower), Math.sin(lower));
-        const palm = worldQ[elbow].clone();
+        palm.copy(worldQ[elbow]);
         // Angle the palms down on the keyboard, inward during a conversation.
-        const wristTurn = Q().setFromAxisAngle(
-          V(-s * 0.21, -Math.cos(lower), Math.sin(lower)).normalize(),
+        wristTurn.setFromAxisAngle(
+          direction.set(-s * 0.21, -Math.cos(lower), Math.sin(lower)).normalize(),
           s * (0.32 + 0.66 * work - 0.46 * lift),
         );
         orient(wrist, palm.premultiply(wristTurn));
@@ -216,11 +248,12 @@ window.officePeople = function (T, invalidate) {
         );
         shadeMesh.scale.set(0.52, 0.84, 0.6);
       }
+      footShade.visible = sitting < 0.999;
       sm.opacity = 0.61 * (1 - sitting);
       paper.visible = !!p.offering && p.document > 0.04;
       if (paper.visible) {
         bones["wrist.R"].updateWorldMatrix(true, false);
-        const hand = person.worldToLocal(bones["wrist.R"].localToWorld(V(-0.14, 0, 0.12)));
+        person.worldToLocal(bones["wrist.R"].localToWorld(hand.set(-0.14, 0, 0.12)));
         paper.position.copy(hand);
         paper.position.x += 0.101;
         paper.position.z += 0.115;
@@ -231,6 +264,7 @@ window.officePeople = function (T, invalidate) {
     }
     return {
       person,
+      detail,
       pose,
       scale,
       height: data.height,
@@ -258,5 +292,5 @@ window.officePeople = function (T, invalidate) {
   ctx.fillRect(0, 0, 64, 64);
   const shade = new T.CanvasTexture(c);
   const floorGeo = new T.PlaneGeometry(1, 1);
-  return { make };
+  return { make, roleFor };
 };

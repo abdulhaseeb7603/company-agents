@@ -29,13 +29,15 @@ company-agents office --control
 
 Omit `--control` for read-only access. `--test` changes only the sales database. Both views use the real Paperclip board. Approvals do not authorize email, payments or publication. [Setup, keyboard controls, data and privacy](docs/office.md)
 
+For **DeepSeek V4.1 Flash** with ZeroClaw, follow the [direct API setup and existing company upgrade](docs/deepseek.md). In Help (?), try Auto graphics and the frame meter. See [performance and scaling](docs/office-performance.md) for worker settings, tests with 500 desks and what the results cover.
+
 ## Choose an engine
 
 | Profile | What runs | Setup |
 | --- | --- | --- |
 | Lightweight default | [ZeroClaw 0.9.1](https://github.com/zeroclaw-labs/zeroclaw/releases/tag/v0.9.1) Rust binary on demand, Ollama, SQLite | Install the binary on PATH, install Ollama, run `ollama pull qwen3:8b` and start the local server. No Docker required. |
 | Direct model | Local Ollama and SQLite | Set `VENTURE_AI=ollama` in `.env.sales`. Useful for checking local generation independently. |
-| Full organization | Paperclip, PostgreSQL, on-demand ZeroClaw, five role profiles and scheduled reviews | Run `company-agents init` in an empty directory. Choose Venture and Ollama. See [deployment and recovery](docs/runtime.md). |
+| Full organization | Paperclip, PostgreSQL, on-demand ZeroClaw, five role profiles and scheduled reviews | Run `company-agents init` in an empty directory. Choose Venture and either DeepSeek or Ollama. See [deployment and recovery](docs/runtime.md). |
 
 The full profile supports hosted models as well. The host venture CLI discovers an initialized deployment automatically. It uses the analyst profile via Docker unless explicitly overridden. Local inference uses your memory and electricity. The model generally consumes more resources than the worker. [Integration decisions and sources](docs/decisions.md) explain the trade-offs.
 
@@ -78,7 +80,7 @@ The sales engine enforces state transitions. Board workers have read-only analys
 | Function | Free-first route | Alternative |
 | --- | --- | --- |
 | Market research | GitHub Issues and Hacker News search, or owner-supplied evidence | Self-hosted SearXNG for broader discovery |
-| Models | Ollama with a local model | OpenRouter, Anthropic or OpenAI via full setup |
+| Models | Ollama with a local model | DeepSeek, OpenRouter, Anthropic or OpenAI via full setup |
 | CRM, approvals and reports | SQLite and a self-contained HTML dashboard | Optional Paperclip review board |
 | Outreach and replies | Manual email with `record-sent` and `note` | A dedicated SMTP and IMAP mailbox with TLS |
 | Meetings | Agree by email | Add an existing HTTPS booking page |

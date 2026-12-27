@@ -2,6 +2,8 @@
 
 Use the native ZeroClaw engine and local Ollama for the lightest configuration. The optional Paperclip deployment adds organizational reporting, issue history, schedules and a dashboard. Paperclip includes a Node server, an embedded PostgreSQL database and dependencies for other adapters. Allow several GB of disk space for the image and keep model memory in mind separately.
 
+For the hosted [DeepSeek V4.1 Flash setup](deepseek.md), skip the local Ollama install and model download. Use the provider wizard in the private company directory. The following walkthrough uses Ollama.
+
 ## Start a private deployment
 
 Use a dedicated non-root account on a trusted Linux host with Docker Compose v2 and an installed local Ollama model. Docker Desktop users need Linux containers and [host networking enabled](https://docs.docker.com/engine/network/drivers/host/). The Paperclip service shares the host network so it can bind the dashboard to loopback and access Ollama at 127.0.0.1. The server uses private authenticated mode. A user with access to the project files or Docker can administer this deployment. Use only on a private, single-user host.

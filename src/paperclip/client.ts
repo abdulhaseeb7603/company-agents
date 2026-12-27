@@ -76,6 +76,24 @@ export class PaperclipClient {
     return this.request<{status:string}>("/api/issues/"+id);
   }
 
+  async officeIssue(id: string) {
+    return this.request<unknown>("/api/issues/" + encodeURIComponent(id));
+  }
+
+  async officeIssues(company: string, search?: { agent: string; marker: string }) {
+    const query = new URLSearchParams({ includeRoutineExecutions: "true" });
+    if (search) {
+      query.set("assigneeAgentId", search.agent);
+      query.set("q", search.marker);
+      query.set("limit", "10");
+    } else {
+      query.set("view", "index");
+      query.set("status", "todo,in_progress,running");
+      query.set("limit", "1000");
+    }
+    return this.request<unknown[]>("/api/companies/" + encodeURIComponent(company) + "/issues?" + query);
+  }
+
   async comments(id: string, limit?: number) {
     const query = limit ? "?order=desc&limit=" + limit : "";
     return this.request<{ body: string; createdAt: string; authorAgentId?: string | null }[]>("/api/issues/" + id + "/comments" + query);

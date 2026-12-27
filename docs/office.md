@@ -2,6 +2,8 @@
 
 Run the 3D interface from the directory that holds your company's `.company-agents` folder. A browser handles the graphics. The local office process talks to your private Paperclip board, and the board sends work to ZeroClaw.
 
+For hosted inference, see [DeepSeek V4.1 Flash](deepseek.md). For a larger roster, see [performance and scaling](office-performance.md).
+
 ## Install or update
 
 1. Check out the branch with the office on a machine running Node 24 and pnpm 11.25.0. From the source checkout, install the updated CLI.
@@ -52,6 +54,7 @@ An upgrade does not clear existing holds. Review any outstanding unpriced usage 
 | E or the prompt | Inspect the targeted project board or open the agent conversation. |
 | R or Rooms | Open the directory, visit a department or project, or create a project. Five agent desks fit on a floor. Each wing has up to three project rooms. Choosing a project in another wing loads it. |
 | T or Team | Open the roster. Use the floor controls for additional desks. |
+| ? | Choose Auto, Native or Eco rendering. Turn on the frame meter to watch the frame rate and resolution during movement. |
 | Escape | Close a panel, release text focus or leave Walk mode. |
 | Watch team | In Walk, follow a completed delegation from the manager’s desk to the project room. Stop tour or use the movement keys to return to free walking. |
 | Activity | Reopen an assignment, a conversation or a manager's delegation history. |
@@ -73,15 +76,15 @@ The [characters and hands](office-cast.md) run entirely in the browser. Walking,
 ## Delegate and review a goal
 
 1. Select **Rooms**, create or enter a project and open the manager desk. Choose **Goal**. For a first test, try “Ask Research for one interview question and Product for a five-order experiment to check whether emailed artwork causes costly rework. No contact or spending.”
-2. Select **Delegate goal**. The manager produces a plan. The office accepts assignments only for configured direct reports, with a maximum of three specialists. If a small model returns a malformed plan, the office can fill missing assignments using team roles. The activity detail labels this fallback.
+2. Select **Delegate goal**. The manager produces a plan. A plan considers up to 24 configured direct reports and selects up to three specialists. If a small model returns a malformed plan, the office can fill missing assignments using team roles. The activity detail labels this fallback.
 3. Open **Activity** and select the plan to inspect each assignment. After the specialists finish or report a blocker, the manager receives their reports and produces a summary. For one deliverable, choose **Assign** at a specialist desk instead.
 4. Read the task's work log. Choose **Approve report** to accept that exact version or **Request changes** to open a new assignment with your feedback. The server checks for changed reports before recording your decision. The original task remains on the board. Paperclip's done status and your acceptance are separate. The local ledger records approvals. Decisions do not send mail, transfer money, publish content or run recommendations.
 
-The office dispatches one job at a time to support small local models. A goal can use several inference calls, including the manager's summary. Worker prompts are analysis-only. No new messaging, shell, payment or browsing tools are installed. A model can still produce unsupported claims. Review the evidence before acting.
+The office runs one job at a time by default. Set `COMPANY_AGENTS_CONCURRENCY` from 1 to 12 to dispatch independent desks in parallel. Each desk still processes one assignment at a time. A goal can use several inference calls, including the manager's summary. Worker prompts are analysis-only. No new messaging, shell, payment or browsing tools are installed. A model can still produce unsupported claims. Review the evidence before acting.
 
 ## Persistence and exports
 
-Keep the founder terminal running for automatic dispatch. The server checks the queue every two seconds even if the browser closes. The browser polls approximately every three seconds. Ctrl+C stops new dispatches in that process. Existing Paperclip jobs can continue. Restart with `--control` to resume pending work. Each command carries a request ID so retries can be recognized. Check a blocked or ambiguous assignment on the board before resubmitting it.
+Keep the founder terminal running for automatic dispatch. The server checks the queue every two seconds even if the browser closes. The browser checks for changes approximately every three seconds while visible, using conditional requests. Returning to the tab triggers a refresh. The queue continues while a tab is hidden. Ctrl+C stops new dispatches in that process. Existing Paperclip jobs can continue. Restart with `--control` to resume pending work. Each command carries a request ID so retries can be recognized. Check a blocked or ambiguous assignment on the board before resubmitting it.
 
 The local ledger is `.company-agents/office.sqlite`. Back it up with your project and Paperclip data. The server binds to loopback, checks request origins and requires a per-launch bearer key for founder access. The ordinary read-only listener is accessible to other processes on this computer. Keep it on a trusted device and never publish it or forward the port publicly.
 

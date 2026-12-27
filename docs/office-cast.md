@@ -11,7 +11,7 @@ The five local characters represent Growth, Research, Product, Sales and Operati
 
 ## Character format
 
-Each script under `office/cast/` registers one object in `window.OfficeCast`. The ordered entries of `p` are joint pivots in the rest pose, with Y up and the face toward positive Z. The order defines bone indices. Keep that order aligned with `make` in `office/people.js`. The lowest shoe point is `sole` and the desired standing height is `height`.
+Each of the five role scripts under `office/cast/` registers one object in `window.OfficeCast`. The ordered entries of `p` are joint pivots in the rest pose, with Y up and the face toward positive Z. The order defines bone indices. Keep that order aligned with `make` in `office/people.js`. The lowest shoe point is `sole` and the desired standing height is `height`.
 
 Each entry in `parts` is a seven-element array. The texture is a data URL. Other fields are Base64-encoded binary buffers, little-endian for multi-byte values.
 
@@ -26,6 +26,16 @@ Each entry in `parts` is a seven-element array. The texture is a data URL. Other
 | 6 | Normals | Three normalized signed bytes per vertex |
 
 The hand geometry in `office/hands.js` uses its own packing and morph targets. A separate camera draws the hands after the office. A step advances the arm swing, and interacting triggers a pointing gesture. The tour camera and animation use elapsed simulation time. The actor paths run in short steps to keep door crossings consistent at lower frame rates.
+
+## Distant characters
+
+`office/cast/distance.js` stores alternate triangle indices derived from the same character meshes. The actor keeps its skeleton, skin weights, textures, vertex buffers and interaction target at both detail levels. Auto and Eco use fewer triangles below a projected height of 148 CSS pixels and return to full detail above 184 pixels. The gap prevents flicker. Native keeps the full meshes.
+
+After changing the source characters, regenerate the indices with meshoptimizer 1.1 and run the [rendering checks](office-performance.md). The browser does not need meshoptimizer.
+
+```sh
+node scripts/prepare-office-lod.mjs /path/to/meshopt_simplifier.module.js
+```
 
 ## Checking a change
 
