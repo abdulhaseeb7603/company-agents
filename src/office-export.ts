@@ -20,7 +20,22 @@ export async function officeHTML(report: unknown) {
   // replacement strings, which would interpret $& and $' in model output.
   const data = JSON.stringify(report).replaceAll("<", "\\u003c");
   const inline = (source: string) => "<script>" + source.replace(/<\/script/gi, "<\\/script") + "</script>";
-  return html
+  let bundled = html;
+  for (const script of [
+    "cast/growth.js",
+    "cast/research.js",
+    "cast/product.js",
+    "cast/sales.js",
+    "cast/operations.js",
+    "people.js",
+    "hands.js",
+    "movement.js",
+    "handoff.js",
+  ]) {
+    const source = inline(await asset(script));
+    bundled = bundled.replace('<script src="' + script + '"></script>', () => source);
+  }
+  return bundled
     .replace(
       '<link rel="stylesheet" href="style.css">',
       () =>
@@ -49,6 +64,9 @@ export async function runOffice(opts: {
   if (opts.export && opts.snapshot) throw Error("Choose one output format.");
   if (!opts.export) return officeCommand(opts);
   const read = officeReader(resolve(".company-agents"), opts.test ? "test" : "live", true);
-  await writeFile(opts.export, await officeHTML(await read()), { mode: 0o600, flag: "wx" });
+  await writeFile(opts.export, await officeHTML(await read()), {
+    mode: 0o600,
+    flag: "wx",
+  });
   console.log("Saved a private office replay. It contains work reports and may contain contact details.");
 }

@@ -29,14 +29,25 @@
   const escape = (s) =>
     String(s ?? "").replace(
       /[&<>"']/g,
-      (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+      (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c],
     );
   const icon = (name) => '<svg aria-hidden="true"><use href="#' + name + '"/></svg>';
   const dot = '<span class="dot"></span>';
   const stamp = (s) => Date.parse(s);
   const time = (t) => new Date(t).toLocaleTimeString("en-GB", { hour12: false });
   const date = (t) =>
-    new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+    new Date(t).toLocaleDateString("en-GB", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
   const at = (t) => date(t) + " · " + time(t);
   const recent = (a, b) => stamp(b.at) - stamp(a.at);
   const status = (s) => '<span class="pill ' + escape(s) + '">' + escape(explain(s)) + "</span>";
@@ -66,9 +77,20 @@
     return (
       '<span class="avatar" style="--agent:' +
       a.color +
-      '"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M18 11V5" stroke="#bdc9db" stroke-width="2"/><circle cx="18" cy="5" r="2.6" fill="#fed985"/><rect x="3" y="19" width="38" height="11" rx="4" fill="#a9b8d1"/><rect x="7" y="11" width="30" height="25" rx="9" fill="var(--agent)"/><path d="M12 15q2-2 8-2" stroke="#fff8" stroke-width="2"/><rect x="10" y="17" width="24" height="16" rx="7" fill="#121e31"/><path d="M17.6 23v4m8.8-4v4" stroke="#a1fff5" stroke-width="3"/></svg></span>'
+      '"><b>' +
+      escape(
+        (a.name || a.slug)
+          .split(/\s+/)
+          .slice(0, 2)
+          .map((w) => w[0])
+          .join("")
+          .toUpperCase(),
+      ) +
+      "</b></span>"
     );
   }
+  let handoffs = [],
+    watchable = [];
   const desk = window.makeDesk({
     $,
     saved,
@@ -208,6 +230,7 @@
     });
   }
   function open(tab, view) {
+    studio.finishTour?.();
     if (detail !== view) desk.cancelAudio();
     if (view?.type === "conversation") selected = view.slug;
     activeTab = tab;
@@ -415,11 +438,7 @@
         ? comments
             .map(
               (c) =>
-                '<div class="stack"><span class="dim">' +
-                at(c.at) +
-                "</span>" +
-                paragraph(c.body) +
-                "</div>",
+                '<div class="stack"><span class="dim">' + at(c.at) + "</span>" + paragraph(c.body) + "</div>",
             )
             .join("")
         : empty("No comments reported yet.")) +
@@ -549,7 +568,19 @@
   function paint() {
     if (!snapshot) return;
     const current = people.slice(page * 5, page * 5 + 5);
-    studio.update(current, selected, desk.visibleProjects());
+    const projects = desk.visibleProjects();
+    studio.update(current, selected, projects);
+    if (!flat) {
+      const now = saved ? cursor : Infinity;
+      handoffs = window.officeHandoffs(desk.ledger()?.jobs, tasks, people, now);
+      studio.events(handoffs, now);
+      watchable = handoffs.filter(
+        (e) =>
+          projects.some((p) => p.id === e.projectId) &&
+          [e.from, e.to].every((slug) => current.some((a) => a.slug === slug)),
+      );
+      $("follow").hidden = !watchable.some((e) => e.phase === "report");
+    }
     $("activity").hidden = !desk.ledger();
     $("rooms").setAttribute(
       "aria-pressed",
@@ -657,7 +688,10 @@
       $("scrub").value = String(Math.round(ratio * 1000));
       $("scrub").style.setProperty("--progress", ratio * 100 + "%");
       $("scrub").setAttribute("aria-valuetext", time(cursor));
-      if (state === lastState) return;
+      if (state === lastState) {
+        studio.events?.(handoffs, cursor);
+        return;
+      }
       lastState = state;
     }
     people = data.agents
@@ -833,7 +867,7 @@
       "Explore the studio",
       "<p><strong>Overview</strong> &nbsp; Drag the scene to rotate. Scroll or use + and − to zoom. Select a desk or its name to inspect work.</p>" +
         "<p><strong>Walk</strong> &nbsp; Move with WASD or the arrow keys. Hold Shift to go faster. Drag to look around. On touchscreens use the movement pad.</p>" +
-        "<p><strong>Inspect</strong> &nbsp; Point at a desk and press E. Select a task to read its report. Press Escape to leave a desk or return to the overview.</p>" +
+        "<p><strong>Inspect</strong> &nbsp; Aim at an agent, a desk or a project board and press E. In Walk mode, Watch team replays the most recent completed handoff on this floor. These movements illustrate recorded tasks. They never reissue instructions. Select a task to read its report. Press Escape to leave a desk or return to the overview.</p>" +
         "<p><strong>Team</strong> &nbsp; Use T to toggle the directory on small screens. Select an agent and choose Visit desk to jump there.</p>" +
         (saved
           ? "<p><strong>Replay</strong> &nbsp; Play or scrub through saved activity. The rightmost control jumps to the final reports. Select Saved run for timing details.</p>"
@@ -897,7 +931,10 @@
     }
   };
   $("interact").onclick = () => {
-    if (focused) desk.meet(focused);
+    if (focused) {
+      studio.point?.();
+      desk.meet(focused);
+    }
   };
   $("overview").onclick = $("reset").onclick = () => {
     studio.setWalk(false);
@@ -906,6 +943,12 @@
   $("rooms").onclick = $("roomlabel").onclick = () => open("rooms");
   $("visit").onclick = () => {
     jump("hall");
+  };
+  $("follow").onclick = () => {
+    if (flat) return;
+    if (saved) toggle(false);
+    panel.classList.remove("open");
+    studio.tour(watchable);
   };
   $("openteam").onclick = () => open("team");
   $("dismiss").onclick = () => {
@@ -969,6 +1012,10 @@
   });
   document.addEventListener("keydown", (e) => {
     if (modal.open) return;
+    if (e.key === "Escape" && document.body.classList.contains("following")) {
+      studio.finishTour();
+      return;
+    }
     if (e.key === "Escape" && e.target.matches("input,textarea,select")) {
       e.target.blur();
       return;

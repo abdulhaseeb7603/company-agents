@@ -53,6 +53,7 @@ An upgrade does not clear existing holds. Review any outstanding unpriced usage 
 | R or Rooms | Open the directory, visit a department or project, or create a project. Five agent desks fit on a floor. Each wing has up to three project rooms. Choosing a project in another wing loads it. |
 | T or Team | Open the roster. Use the floor controls for additional desks. |
 | Escape | Close a panel, release text focus or leave Walk mode. |
+| Watch team | In Walk, follow a completed delegation from the manager’s desk to the project room. Stop tour or use the movement keys to return to free walking. |
 | Activity | Reopen an assignment, a conversation or a manager's delegation history. |
 
 Project rooms are task boards, and agents keep their department desks. Each project is a Paperclip project, not a separate security boundary. A saved replay can show a recorded conversation and founder decisions but cannot submit requests. WebGL enables walking. The directory and inspection controls work without it.
@@ -60,6 +61,14 @@ Project rooms are task boards, and agents keep their department desks. Each proj
 At a desk select a project and choose **Talk**. The agent uses the latest six completed turns in that thread plus a bounded selection of that agent's recent work on the project. **New chat** starts a fresh thread. The **Dictate** button requests on-device English speech recognition only where the browser and language pack support it. Check the transcript before pressing Send. **Listen** requires an installed local English voice. Keyboard input always works.
 
 Conversations are private board issues visible to board members. They may be sent to the configured inference provider. Keep passwords, account information and sensitive buyer data out of prompts. A response can take a full model run. There is no always-on microphone.
+
+## Follow a handoff
+
+Enter **Walk** before submitting a goal to see the team move in real time. Choose a wing with the manager, the specialists and the project. The first snapshot establishes the current state. New delegations send up to two specialists at a time to their manager for a briefing. A completed assignment with a report brings the author and manager to the project room. If the project is outside this wing, they meet at the manager’s desk. Encounters play in sequence. You can approach a colleague on the route, aim at them and press **E**. The desk remains available throughout.
+
+**Watch team** appears when this floor has a manager, a specialist, a corresponding completed report and its project room. It follows a recorded goal, briefing and report. A cut skips the return to work between meetings. Opening a panel ends the tour. In a saved file the timeline pauses during the tour. Jump to the end of a replay to see the latest available handoff.
+
+The [characters and hands](office-cast.md) run entirely in the browser. Walking, turn-taking, gestures and timing illustrate the events. They do not generate speech, rerun an assignment or approve a report. **Activity** and the project board show the actual written work. In the read-only server view, where the private ledger is unavailable, the browser pairs marked tasks with the most recent matching goal for that manager and project. Use the founder view for exact parent links.
 
 ## Delegate and review a goal
 

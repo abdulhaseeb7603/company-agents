@@ -13,16 +13,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const scriptsBeforeReport = [
+  "cast/growth.js",
+  "cast/research.js",
+  "cast/product.js",
+  "cast/sales.js",
+  "cast/operations.js",
+  "people.js",
+  "hands.js",
+  "movement.js",
+  "handoff.js",
+  "scene.js",
+];
+const scriptsAfterReport = ["controls.js", "app.js"];
+const sources = [...scriptsBeforeReport, ...scriptsAfterReport];
+
 // Extract the payload as plain JSON. No generated or untrusted script is executed.
 function embedded(html: string) {
   const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
-  expect(scripts.map((s) => s[1].trim())).toEqual(["", "", "", "", ""]);
-  const [three, scene, payload, controls, app] = scripts.map((s) => s[2]);
+  expect(scripts.map((s) => s[1].trim())).toEqual(Array(sources.length + 2).fill(""));
+  const [three, ...assets] = scripts.map((s) => s[2]);
+  const [payload] = assets.splice(scriptsBeforeReport.length, 1);
   const assignment = "window.OFFICE_RUN=";
   expect(payload.startsWith(assignment)).toBe(true);
   expect(payload).not.toContain("<");
   expect(() => new Script(payload)).not.toThrow();
-  return { three, scene, controls, app, report: JSON.parse(payload.slice(assignment.length)) };
+  return { three, assets, report: JSON.parse(payload.slice(assignment.length)) };
 }
 
 it("preserves agent reports and mail verbatim without closing the inline data script", async () => {
@@ -64,7 +80,7 @@ it("exports a private, standalone copy with bundled scripts, license, styles and
     await runOffice({ export: file, test: true });
     const html = await readFile(file, "utf8");
     if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
-    const { three, scene, report, controls, app } = embedded(html);
+    const { three, assets, report } = embedded(html);
     expect(report).toMatchObject({
       mode: "test",
       crm: true,
@@ -75,12 +91,17 @@ it("exports a private, standalone copy with bundled scripts, license, styles and
 
     const build = dirname(createRequire(import.meta.url).resolve("three"));
     const asset = (name: string) => readFile(join(packageRoot, "office", name), "utf8");
-    expect(three.includes(await readFile(join(build, "..", "LICENSE"), "utf8"))).toBe(true);
-    expect(three.includes(await readFile(join(build, "three.min.js"), "utf8"))).toBe(true);
-    expect(scene).toBe(await asset("scene.js"));
-    expect(controls).toBe(await asset("controls.js"));
-    expect(app).toBe(await asset("app.js"));
-    for (const source of [three, scene, controls, app]) expect(() => new Script(source)).not.toThrow();
+    const license = await readFile(join(build, "..", "LICENSE"), "utf8");
+    const library = await readFile(join(build, "three.min.js"), "utf8");
+    expect(three === "/*" + license + "*/\n" + library).toBe(true);
+    expect(() => new Script(three)).not.toThrow();
+    const tags = [...(await asset("index.html")).matchAll(/<script src="([^"]+)"><\/script>/g)];
+    expect(tags.map((tag) => tag[1])).toEqual(["three.min.js", ...sources]);
+    for (const [i, name] of sources.entries()) {
+      // A boolean comparison avoids megabytes of base64 in CI on a mismatch.
+      expect(assets[i] === (await asset(name)), "Incorrect embedded " + name).toBe(true);
+      expect(() => new Script(assets[i], { filename: name })).not.toThrow();
+    }
 
     const css = await asset("style.css");
     expect(html.includes("<style>" + css + "</style>")).toBe(true);
