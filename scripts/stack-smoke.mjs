@@ -1,6 +1,6 @@
 // Opt-in Docker test. Uses a new project and local fake inference, never a mailbox.
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
@@ -22,10 +22,16 @@ const env = {
 delete env.COMPOSE_FILE;
 const cwd = await mkdtemp(join(tmpdir(), "venture-stack-"));
 const run = (cmd, ...args) =>
-  promisify(execFile)(cmd, args, { cwd, env, maxBuffer: 10_000_000, timeout: 1200000 });
+  promisify(execFile)(cmd, args, {
+    cwd,
+    env,
+    maxBuffer: 10_000_000,
+    timeout: 1200000,
+  });
 const api = "http://127.0.0.1:3100";
 const state = async () =>
-  JSON.parse(await readFile(join(cwd, ".company-agents/runtime.json"), "utf8")).state;
+  JSON.parse(await readFile(join(cwd, ".company-agents/runtime.json"), "utf8"))
+    .state;
 const marker = "local-worker-" + name;
 const server = createServer(async (req, res) => {
   for await (const _ of req) {
@@ -54,6 +60,16 @@ try {
   const initial = await state();
   assert.equal(Object.keys(initial.agentMap).length, 5);
   assert.equal(Object.keys(initial.scheduled).length, 5);
+  // Prove owner login and PostgreSQL data survive container replacement.
+  await run(
+    "docker",
+    "compose",
+    "up",
+    "-d",
+    "--force-recreate",
+    "--wait",
+    "paperclip",
+  );
   await run(process.execPath, cli, "init");
   assert.deepEqual(await state(), initial);
   const client = await ownerClient(join(cwd, ".company-agents"));
@@ -82,25 +98,51 @@ try {
   // Never dump secrets or customer records. This test owns the entire synthetic project.
   console.error("Stack smoke failed:", String(error.message).slice(-1000));
   if (started) {
-    const logs = await run("docker", "compose", "logs", "--tail", "50", "paperclip").catch(() => null);
-    if (logs)
-      console.error(
-        logs.stdout
-          .split("\n")
-          .filter(
-            (line) =>
-              /error|warn|fail/i.test(line) && !/auth|secret|key|token|password|http/i.test(line),
-          )
-          .slice(-10)
-          .join("\n"),
-      );
+    const logs = await run(
+      "docker",
+      "compose",
+      "logs",
+      "--no-color",
+      "--tail",
+      "100",
+      "paperclip",
+    ).catch(() => null);
+    if (logs) {
+      const diagnostic = stripVTControlCharacters(logs.stdout + logs.stderr)
+        .split("\n")
+        .filter(
+          (line) =>
+            !/secret|key\s*[=:]|token|password|invite|claim|cookie|bearer|authorization/i.test(
+              line,
+            ),
+        )
+        .map((line) =>
+          line
+            .replace(/https?:\/\/\S+|[A-Za-z0-9_+-]{32,}/g, "[redacted]")
+            .slice(0, 280),
+        )
+        .slice(-40);
+      console.error(diagnostic.join("\n"));
+    }
   }
   process.exitCode = 1;
 } finally {
   server.close();
   if (started)
-    await run("docker", "compose", "-p", name, "down", "--volumes", "--remove-orphans").catch(() => {
-      console.warn("Check temporary project", name, "for stopped services or volumes.");
+    await run(
+      "docker",
+      "compose",
+      "-p",
+      name,
+      "down",
+      "--volumes",
+      "--remove-orphans",
+    ).catch(() => {
+      console.warn(
+        "Check temporary project",
+        name,
+        "for stopped services or volumes.",
+      );
     });
   await rm(cwd, { recursive: true, force: true });
 }
