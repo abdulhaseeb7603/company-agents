@@ -1,0 +1,24 @@
+name: Venture integration
+on:
+  push:
+    branches: [feat/zeroclaw-sales-operations]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - name: Unit, local mail and compiled workflow checks
+        run: pnpm run check
+      - name: Fresh Docker install and Rust process round trip
+        run: node scripts/stack-smoke.mjs
