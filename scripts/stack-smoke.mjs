@@ -33,14 +33,20 @@ const api = "http://127.0.0.1:3100";
 const state = async () =>
   JSON.parse(await readFile(join(cwd, ".company-agents/runtime.json"), "utf8")).state;
 const marker = "local-worker-" + name;
+let reviewedBoth = false;
 const server = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   const plan = { research: "Compare pilot risks", product: "Define a pilot test" };
-  const message = {
-    role: "assistant",
-    content: body.includes("Delegate this goal") ? JSON.stringify(plan) : marker,
-  };
+  let content = marker;
+  if (body.includes("Delegate this goal")) content = JSON.stringify(plan);
+  else if (body.includes("Brief the founder on the goal")) {
+    reviewedBoth = body.includes(marker + "-research") && body.includes(marker + "-product");
+    content = marker + "-summary";
+  } else if (body.includes("Produce your part")) {
+    content = marker + (body.includes(plan.research) ? "-research" : "-product");
+  }
+  const message = { role: "assistant", content };
   res.writeHead(200, { "content-type": "application/json" });
   res.end(
     JSON.stringify({
@@ -112,7 +118,18 @@ try {
   for (let i = 0; i < 120; i++) {
     await controls.tick();
     const { jobs } = await controls.snapshot();
-    assert.ok(!jobs.some((j) => j.status === "blocked"), "Office job blocked");
+    const blocked = jobs.find((j) => j.status === "blocked");
+    if (blocked) {
+      const board = await read(true);
+      const task = board.tasks.find((t) => t.id === blocked.taskId);
+      const agent = board.agents.find((a) => a.slug === blocked.slug);
+      throw Error("Blocked office job " + JSON.stringify({
+        action: blocked.action, slug: blocked.slug, error: blocked.error, status: task?.status,
+        agent: agent?.status, matched: task?.slug === blocked.slug,
+        project: task?.projectId === blocked.projectId, comments: task?.comments.length,
+        chain: jobs.map((j) => j.action + "/" + j.status),
+      }));
+    }
     if (jobs.some((j) => j.action === "summary" && j.status === "done")) break;
     await pause(1000);
   }
@@ -120,7 +137,8 @@ try {
   const children = jobs.filter((j) => j.parent === goal.id);
   assert.equal(children.filter((j) => j.action === "delegate" && j.status === "done").length, 2);
   const summary = children.find((j) => j.action === "summary" && j.status === "done");
-  assert.ok(summary?.result?.includes(marker), "Manager response missing");
+  assert.ok(summary?.result?.includes(marker + "-summary"), "Manager response missing");
+  assert.ok(reviewedBoth, "Manager did not receive both specialist reports");
   const report = (await read()).tasks.find((t) => t.id === summary.taskId);
   assert.ok(report?.version);
   await controls.submit({
