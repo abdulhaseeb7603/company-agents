@@ -1528,7 +1528,7 @@ body.walking:not(.playing) #interact {
   #roomlabel {
     top: 61px;
     left: 8px;
-    max-width: calc(100% - 16px);
+    max-width: calc(100% - 130px);
     padding: 6px;
     font-size: 12px;
   }
@@ -1666,8 +1666,9 @@ body:not(.walking) #follow {
 }
 @media (max-width: 680px) {
   #follow {
-    top: 8px;
-    left: 8px;
+    top: 61px;
+    right: 8px;
+    left: auto;
     padding: 8px;
     font-size: 11px;
   }
