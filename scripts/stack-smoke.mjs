@@ -34,12 +34,20 @@ const state = async () =>
   JSON.parse(await readFile(join(cwd, ".company-agents/runtime.json"), "utf8")).state;
 const marker = "local-worker-" + name;
 let reviewedBoth = false;
+let waiting = false;
+let disconnected = false;
 const server = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   if (req.url === "/api/show") {
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ details: { format: "gguf" }, model_info: { "general.architecture": "qwen3" } }));
+    return;
+  }
+  // Keep this model request open until the operator stops the running task.
+  if (body.includes("Hold for interruption test")) {
+    waiting = true;
+    res.on("close", () => { disconnected = true; });
     return;
   }
   const plan = { research: "Compare pilot risks", product: "Define a pilot test" };
@@ -153,13 +161,40 @@ try {
     version: report.version,
   });
   assert.equal((await controls.snapshot()).approvals.at(-1)?.decision, "approved");
+  const submit = (text) => controls.submit({
+    requestId: randomUUID(), action: "assign", slug: "operations", projectId: initial.projectId, text,
+  });
+  const interrupted = await submit("Hold for interruption test");
+  for (let i = 0; i < 60 && !waiting; i++) {
+    await controls.tick();
+    await pause(500);
+  }
+  assert.ok(waiting, "Worker did not reach the waiting model");
+  await controls.submit({ requestId: randomUUID(), action: "cancel", jobId: interrupted.id });
+  const current = async (id) => (await controls.snapshot()).jobs.find((j) => j.id === id);
+  for (let i = 0; i < 30; i++) {
+    await controls.tick();
+    if (disconnected && (await current(interrupted.id)).status === "cancelled") break;
+    await pause(500);
+  }
+  const stopped = await current(interrupted.id);
+  assert.equal(stopped.status, "cancelled");
+  assert.equal(disconnected, true, "ZeroClaw model request still connected after stop");
+  const replacement = await submit("Give one launch criterion");
+  for (let i = 0; i < 60; i++) {
+    await controls.tick();
+    if ((await current(replacement.id)).status === "done") break;
+    await pause(500);
+  }
+  assert.equal((await current(replacement.id)).status, "done");
+  assert.equal((await client.issueStatus(stopped.taskId)).status, "cancelled");
   const budget = await client.request("/api/companies/" + initial.companyId + "/budgets/overview");
   const policies = budget.policies.filter((p) => Object.values(initial.agentMap).includes(p.scopeId));
   assert.equal(policies.length, 5);
   assert.ok(policies.every((p) => p.unpricedUsagePolicy === "block" && p.hardStopEnabled && !p.unpricedEventCount),
     "Local fixture must leave budget guards on and record no unpriced events");
   console.log(
-    "Fresh install, repeat init, five schedules, Rust jobs, delegation and founder approval passed.",
+    "Fresh install, repeat init, five schedules, Rust jobs, delegation, founder approval and live interruption passed.",
   );
 } catch (error) {
   // Never dump secrets or customer records. This test owns the entire synthetic project.
@@ -182,6 +217,7 @@ try {
   process.exitCode = 1;
 } finally {
   server.close();
+  server.closeAllConnections();
   if (started)
     await run("docker", "compose", "-p", name, "down", "--volumes", "--remove-orphans").catch(() => {
       console.warn("Check temporary project", name, "for stopped services or volumes.");

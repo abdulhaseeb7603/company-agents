@@ -410,3 +410,198 @@ it("keeps idle ticks read-only and isolates cached snapshots from callers", asyn
   expect(requests).toHaveLength(1);
   expect((await ctl.snapshot()).jobs[0].status).toBe("running");
 });
+
+function stop(jobId: string) {
+  return { action: "cancel", requestId: randomUUID(), jobId };
+}
+async function stopBoard() {
+  const client = await ownerClient(dir);
+  const issue = (id: string) => {
+    const task = view.tasks.find((t) => t.id === id)!;
+    const agent = view.agents.find((a) => a.slug === task.slug);
+    return { ...task, companyId: "team", assigneeAgentId: agent?.id };
+  };
+  return Object.assign(client, {
+    officeIssue: vi.fn(async (id: string) => issue(id)),
+    officeIssues: vi.fn(async () => view.tasks.map((t) => issue(t.id))),
+    officeLiveRuns: vi.fn(async (): Promise<unknown[]> => []),
+    cancelOfficeIssue: vi.fn(async (id: string) => {
+      view.tasks.find((t) => t.id === id)!.status = "cancelled";
+      return issue(id);
+    }),
+    comments: vi.fn(async (id: string) => view.tasks.find((t) => t.id === id)!.comments),
+  });
+}
+
+it("stops queued office jobs offline with stable receipts and no board writes", async () => {
+  const { id } = await ctl.submit(send("chat"));
+  const req = stop(id);
+  view.board = false;
+  await expect(ctl.submit(req)).resolves.toEqual({ id });
+  await expect(ctl.submit(req)).resolves.toEqual({ id });
+  await expect(ctl.submit({ ...req, jobId: randomUUID() })).rejects.toThrow(OfficeActionError);
+  await expect(ctl.submit(stop(randomUUID()))).rejects.toThrow(OfficeActionError);
+  await expect(ctl.submit({ ...stop(id), taskId: "forced" })).rejects.toThrow(OfficeActionError);
+  view.board = true;
+  await officeActions(dir, read).tick();
+  expect(await ctl.snapshot()).toMatchObject({
+    jobs: [{ id, status: "cancelled", stopRequested: true }],
+    approvals: [],
+  });
+  expect(requests).toHaveLength(0);
+});
+
+it("stops a whole goal while preserving its manager plan and unrelated work", async () => {
+  const client = await stopBoard();
+  const goal = await ctl.submit(send("goal", "growth"));
+  await ctl.tick();
+  await finish('{"sales":"Price the offer","product":"Prototype example"}');
+  await ctl.submit(send("assign", "research"));
+  await ctl.submit(stop(goal.id));
+  expect((await ctl.snapshot()).jobs.map((j) => j.status)).toEqual([
+    "done",
+    "cancelling",
+    "cancelled",
+    "queued",
+  ]);
+  await officeActions(dir, read).tick();
+  expect(client.cancelOfficeIssue).toHaveBeenCalledTimes(1);
+  expect(client.cancelOfficeIssue).toHaveBeenCalledWith("id2");
+  expect((await ctl.snapshot()).jobs.map((j) => j.status)).toEqual([
+    "done",
+    "cancelled",
+    "cancelled",
+    "running",
+  ]);
+  await finish("Unrelated result");
+  expect((await ctl.snapshot()).jobs.map((j) => j.action)).toEqual([
+    "goal",
+    "delegate",
+    "delegate",
+    "assign",
+  ]);
+});
+
+it("leaves a sibling working and suppresses downstream summary after stopping one delegate", async () => {
+  const client = await stopBoard();
+  ctl = officeActions(dir, read, undefined, 2);
+  await ctl.submit(send("goal", "growth"));
+  await ctl.tick();
+  await finish('{"sales":"Price the offer","product":"Prototype example"}');
+  await ctl.submit(stop((await ctl.snapshot()).jobs[1].id));
+  await finish("Prototype result");
+  expect(client.cancelOfficeIssue).toHaveBeenCalledTimes(1);
+  expect((await ctl.snapshot()).jobs.map((j) => j.status)).toEqual(["done", "cancelled", "done"]);
+  expect(requests).toHaveLength(3);
+});
+
+it("omits a dispatch stopped before board authentication finishes", async () => {
+  const client = await stopBoard();
+  const { id } = await ctl.submit(send());
+  ctl = officeActions(dir, read, async () => {
+    await ctl.submit(stop(id));
+    return client;
+  });
+  await ctl.tick();
+  expect((await ctl.snapshot()).jobs[0].status).toBe("cancelled");
+  expect(requests).toHaveLength(0);
+  expect(client.cancelOfficeIssue).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "stops in-flight creates across restarts, including lost responses (%s)",
+  async (lost) => {
+    const client = await stopBoard();
+    const { id } = await ctl.submit(send("chat"));
+    const create = vi.mocked(client.createIssue);
+    const actual = create.getMockImplementation()!;
+    create.mockImplementationOnce(async (...args) => {
+      await ctl.submit(stop(id));
+      const reply = await actual(...args);
+      if (lost) throw Error("network disconnected");
+      return reply;
+    });
+    await ctl.tick();
+    expect((await ctl.snapshot()).jobs[0].status).toBe("cancelling");
+    await officeActions(dir, read).tick();
+    expect((await ctl.snapshot()).jobs[0]).toMatchObject({ status: "cancelled", taskId: "id1" });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(client.cancelOfficeIssue).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([
+  { id: "elsewhere" },
+  { companyId: "other" },
+  { projectId: "other" },
+  { assigneeAgentId: "a2" },
+  { description: "Not a founder task" },
+])("does not cancel changed board work %o", async (change) => {
+  const client = await stopBoard();
+  const { id } = await ctl.submit(send());
+  await ctl.tick();
+  const actual = await client.officeIssue("id1");
+  client.officeIssue.mockResolvedValueOnce({ ...actual, ...change });
+  await ctl.submit(stop(id));
+  await ctl.tick();
+  expect(client.cancelOfficeIssue).not.toHaveBeenCalled();
+  expect((await ctl.snapshot()).jobs[0].status).toBe("blocked");
+});
+
+it("never reports a stop before the issue and all active runs are confirmed finished", async () => {
+  const client = await stopBoard();
+  client.officeLiveRuns.mockResolvedValueOnce([{ status: "running" }]);
+  const { id } = await ctl.submit(send());
+  await ctl.tick();
+  await ctl.submit(stop(id));
+  await ctl.tick();
+  expect((await ctl.snapshot()).jobs[0].status).toBe("cancelling");
+  await ctl.tick();
+  expect(client.cancelOfficeIssue).toHaveBeenCalledTimes(1);
+  expect((await ctl.snapshot()).jobs[0].status).toBe("cancelled");
+});
+
+it("only retries an unconfirmed cancellation write on explicit request", async () => {
+  const client = await stopBoard();
+  const { id } = await ctl.submit(send());
+  await ctl.tick();
+  client.cancelOfficeIssue.mockRejectedValueOnce(new Error("sensitive network error"));
+  const req = stop(id);
+  await ctl.submit(req);
+  await Promise.all([ctl.tick(), officeActions(dir, read).tick()]);
+  await ctl.submit(req);
+  await ctl.tick();
+  expect(client.cancelOfficeIssue).toHaveBeenCalledTimes(1);
+  expect((await ctl.snapshot()).jobs[0].status).toBe("cancelling");
+  expect(JSON.stringify(await ctl.snapshot())).not.toContain("sensitive");
+  await ctl.submit(stop(id));
+  await ctl.tick();
+  expect(client.cancelOfficeIssue).toHaveBeenCalledTimes(2);
+  expect((await ctl.snapshot()).jobs[0].status).toBe("cancelled");
+});
+
+it("recognizes a completed goal during a stop without creating new work", async () => {
+  const client = await stopBoard();
+  const { id } = await ctl.submit(send("goal", "growth"));
+  await ctl.tick();
+  await ctl.submit(stop(id));
+  await finish("Already finished");
+  expect(client.cancelOfficeIssue).not.toHaveBeenCalled();
+  expect((await ctl.snapshot()).jobs).toMatchObject([
+    { status: "done", stopRequested: true, result: "Already finished" },
+  ]);
+  expect(requests).toHaveLength(1);
+  await expect(ctl.submit(stop(randomUUID()))).rejects.toThrow(OfficeActionError);
+});
+
+it("accepts a fresh turn on the same desk without canceled instructions", async () => {
+  await stopBoard();
+  const { id } = await ctl.submit(send("assign", "sales", "Obsolete instructions"));
+  await ctl.tick();
+  await ctl.submit(stop(id));
+  await ctl.submit(send("assign", "sales", "Start over"));
+  await ctl.tick();
+  expect(requests).toHaveLength(2);
+  expect(requests[1].description).toContain("Start over");
+  expect(requests[1].description).not.toContain("Obsolete instructions");
+});

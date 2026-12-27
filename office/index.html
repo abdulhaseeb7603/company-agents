@@ -29,15 +29,27 @@
   <symbol id="tick" viewBox="0 0 24 24"><path d="m5 12 4 4 10-10"/></symbol>
   <symbol id="microphone" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8"/></symbol>
   <symbol id="roomsicon" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM11 4v7m0 4v5m10-9h-5M6 4v4"/></symbol>
+  <symbol id="say" viewBox="0 0 24 24"><path d="M21 11.5c0 4.7-4 8.5-9 8.5-1.5 0-2.9-.3-4.1-.9L3 21l1.5-4.7A8 8 0 0 1 3 11.5C3 6.8 7 3 12 3s9 3.8 9 8.5Z"/><path d="M8 10h8m-8 4h5"/></symbol>
+  <symbol id="assign" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="m8 12 3 3 5-6"/></symbol>
+  <symbol id="goal" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="6" rx="1.5"/><rect x="2" y="16" width="6" height="6" rx="1.5"/><rect x="16" y="16" width="6" height="6" rx="1.5"/><path d="M12 8v4M5 16v-4h14v4"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+  <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4v-.2"/></symbol>
+  <symbol id="bolt" viewBox="0 0 24 24"><path d="m14 2-11 12h8l-1 8 11-12h-8z"/></symbol>
+  <symbol id="corner" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+  <symbol id="retry" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-4-7M20 3v6h-6"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 4a2 2 0 0 0-2-1H6a3 3 0 0 0-3 3v7q0 2 2 2"/></symbol>
 </svg>
 <header>
   <div class="brand"><svg viewBox="0 0 38 38" aria-hidden="true" class="logo"><path fill="#ffce69" d="m19 1 16 9-16 9-16-9z"/><path fill="#f69d49" d="m3 13 16 9 16-9v7l-16 9-16-9z"/><path fill="#dc7642" d="m3 23 16 9 16-9v5l-16 9-16-9z"/></svg> Smoothway <b>HQ</b></div>
   <nav class="switch" aria-label="Camera">
-    <button id="overview" aria-pressed="true"><svg><use href="#cube"/></svg>Overview</button>
-    <button id="visit" aria-pressed="false"><svg><use href="#walk"/></svg>Walk</button>
-      <button id="rooms" aria-label="Room directory"><svg><use href="#roomsicon"/></svg>Rooms</button>
+    <button id="overview" aria-label="Overview" aria-pressed="true"><svg><use href="#cube"/></svg><span>Overview</span></button>
+    <button id="visit" aria-label="Walk" aria-pressed="false"><svg><use href="#walk"/></svg><span>Walk</span></button>
+      <button id="rooms" aria-label="Room directory"><svg><use href="#roomsicon"/></svg><span>Rooms</span></button>
   </nav>
   <div class="actions">
+    <button id="busy" hidden title="View running jobs"><span class="pulse"></span><span id="busy-count"></span></button>
     <button id="connection" title="Inspect data sources">Connecting</button>
     <button class="icon" id="helpbtn" title="Controls and shortcuts" aria-label="Help"><svg><use href="#help"/></svg></button>
     <button class="icon" id="full" title="Toggle full screen" aria-label="Full screen"><svg><use href="#expand"/></svg></button>
@@ -45,7 +57,7 @@
 </header>
 <main>
   <section class="stage" aria-label="Studio">
-    <div class="floortitle"><span class="eyebrow"><i></i> Floor <span id="number">01</span></span><h1 id="project">Venture studio</h1></div>
+    <button class="floortitle" id="project-menu" title="Change project"><span class="eyebrow">Floor <span id="number">01</span></span><span class="project-line"><strong id="project">Venture studio</strong><svg><use href="#down"/></svg></span></button>
     <div id="space"></div>
     <button id="roomlabel" hidden title="Go to another room"><span id="roomnumber">F01</span><span id="roomname">Main corridor</span><svg><use href="#next"/></svg></button>
     <button id="follow" hidden><svg><use href="#play"/></svg>Watch team</button>
@@ -58,7 +70,15 @@
     </div>
     <div id="keypad" hidden><button data-key="KeyW">↑</button><button data-key="KeyA">←</button><button data-key="KeyS">↓</button><button data-key="KeyD">→</button></div>
     <button id="interact" hidden></button>
-    <div id="guide">Drag to rotate &nbsp; · &nbsp; Scroll to zoom &nbsp; · &nbsp; Click a desk to inspect</div>
+    <div id="dock" hidden role="group" aria-label="Agent actions">
+      <button id="recipient" aria-label="Choose an agent" title="Choose an agent"></button>
+      <div class="dock-actions">
+        <button id="talk" title="Talk to this agent (/)"><svg><use href="#say"/></svg>Talk</button>
+        <button id="assign-task" title="Assign a task"><svg><use href="#assign"/></svg>Assign</button>
+        <button id="delegate" class="primary" title="Have the manager delegate a goal"><svg><use href="#goal"/></svg>Delegate</button>
+      </div>
+    </div>
+    <div id="guide"></div>
     <div id="transport" class="glass" hidden>
       <button id="replay" title="Play saved activity" aria-label="Play replay"><svg><use href="#play"/></svg></button>
       <div class="timeline">
@@ -79,6 +99,10 @@
       <button id="dismiss" class="icon" aria-label="Close panel"><svg><use href="#close"/></svg></button>
     </nav>
     <div id="inspector"><p>Opening the office…</p></div>
+    <div id="panel-tools">
+      <button id="new-task" class="primary"><svg><use href="#plus"/></svg> New task</button>
+      <button id="workspace" class="soft"><svg><use href="#bolt"/></svg> Connect live AI</button>
+    </div>
   </aside>
 </main>
 <div id="notice" role="status" hidden></div>

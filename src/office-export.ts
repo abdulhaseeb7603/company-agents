@@ -7,7 +7,7 @@ import { officeCommand, officeReader } from "./office.js";
 export async function officeHTML(report: unknown) {
   const asset = (name: string) => readFile(join(packageRoot, "office", name), "utf8");
   const build = dirname(createRequire(import.meta.url).resolve("three"));
-  const [html, css, scene, controls, app, three, license] = await Promise.all([
+  const [html, css, scene, controls, app, three, license, practice] = await Promise.all([
     asset("index.html"),
     asset("style.css"),
     asset("scene.js"),
@@ -15,6 +15,7 @@ export async function officeHTML(report: unknown) {
     asset("app.js"),
     readFile(join(build, "three.min.js"), "utf8"),
     readFile(join(build, "..", "LICENSE"), "utf8"),
+    asset("practice.js"),
   ]);
   // Keep even untrusted comments inert in the HTML parser. Never interpolate with
   // replacement strings, which would interpret $& and $' in model output.
@@ -48,7 +49,7 @@ export async function officeHTML(report: unknown) {
     .replace('<script src="scene.js"></script>', () => inline(scene))
     .replace(
       '<script src="controls.js"></script>',
-      () => inline("window.OFFICE_RUN=" + data) + inline(controls),
+      () => inline("window.OFFICE_RUN=" + data) + inline(practice) + inline(controls),
     )
     .replace('<script src="app.js"></script>', () => inline(app));
 }

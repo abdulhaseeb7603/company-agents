@@ -1,7 +1,12 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const saved = !!window.OFFICE_RUN;
+  const file = !!window.OFFICE_RUN;
+  let practice,
+    localWorkspace,
+    saved = file,
+    preferred,
+    dockKey = "";
   let data,
     people = [],
     tasks = [],
@@ -80,7 +85,7 @@
   const sequence = ["growth", "research", "product", "sales", "operations"];
   const rowRank = (p) => (sequence.includes(p.slug) ? sequence.indexOf(p.slug) : 5);
   const activeTask = (t) => t.status === "in_progress" || t.status === "running";
-  const mobile = () => matchMedia("(max-width:900px)").matches;
+  const mobile = () => !!window.matchMedia?.("(max-width:900px)").matches;
   const note = (title, body) => '<div class="note">' + eyebrow(title) + "<p>" + escape(body) + "</p></div>";
   const rule = '<div class="rule"></div>';
   const empty = (s) => '<p class="card">' + escape(s) + "</p>";
@@ -152,8 +157,12 @@
   }
 
   function avatar(a) {
+    const face = roles.includes(a.slug) ? " face-" + a.slug : "";
     return (
-      '<span class="avatar" style="--agent:' +
+      '<span aria-hidden="true" class="avatar' +
+      face +
+      (a.active ? " on" : "") +
+      '" style="--agent:' +
       a.color +
       '"><b>' +
       escape(
@@ -171,7 +180,8 @@
     watchable = [];
   const desk = window.makeDesk({
     $,
-    saved,
+    saved: file,
+    offline: () => practice,
     escape,
     bySlug,
     cards,
@@ -205,6 +215,7 @@
     if (flat) return;
     if (id !== "hall" && !id.startsWith("project:")) {
       page = floorOf(id);
+      preferred = id;
     }
     desk.cancelAudio();
     paint();
@@ -218,11 +229,12 @@
   }
   function aim(slug) {
     focused = slug;
+    if (snapshot) updateDock();
     $("interact").hidden = !slug;
     $("guide").hidden = !!slug;
     $("interact").textContent = slug
       ? "E  ·  " +
-        (slug.startsWith("project:") ? "View " : desk.enabled() ? "Talk to " : "Inspect ") +
+        (slug.startsWith("project:") ? "View " : desk.enabled() ? "Talk to " : "View ") +
         desk.roomName(slug)
       : "";
   }
@@ -235,10 +247,10 @@
     $("visit").setAttribute("aria-pressed", String(b));
     $("reticle").hidden = $("keypad").hidden = !b;
     $("guide").textContent = b
-      ? "WASD to walk  ·  Drag to look  ·  E to inspect  ·  Esc to exit"
-      : matchMedia("(pointer:coarse)").matches
-        ? "Drag to rotate  ·  Tap any desk"
-        : "Drag to rotate  ·  Scroll to zoom  ·  Click a desk to inspect";
+      ? window.matchMedia?.("(pointer:coarse)").matches
+        ? "Drag to look · Tap an agent"
+        : "WASD to move  ·  Drag to look  ·  E to talk"
+      : "";
     aim();
   }
   function fallback() {
@@ -250,7 +262,7 @@
     $("visit").disabled = $("overview").disabled = true;
     $("reticle").hidden = $("keypad").hidden = $("interact").hidden = true;
     $("guide").hidden = false;
-    $("guide").textContent = "3D unavailable here. Select an agent to see their work.";
+    $("guide").textContent = "3D unavailable · Select an agent";
     let source;
     return {
       update(rows) {
@@ -285,9 +297,10 @@
             b.style.top = space.clientHeight / 2 + (y - 0.5) * size + "px";
             b.style.transform = "translate(-50%,-50%)";
           }
-          b.textContent = a.short;
+          if (still) b.textContent = a.short;
+          else b.innerHTML = avatar(a) + escape(a.name) + icon("say");
           b.dataset.agent = a.slug;
-          b.onclick = () => inspect(a.slug);
+          b.onclick = () => desk.meet(a.slug);
           space.append(b);
         });
       },
@@ -315,6 +328,7 @@
   function open(tab, view) {
     studio.finishTour?.();
     if (detail !== view) desk.cancelAudio();
+    if (view?.slug) preferred = view.slug;
     if (view?.type === "conversation") {
       selected = view.slug;
       page = floorOf(view.slug);
@@ -337,10 +351,12 @@
       ? ""
       : '<button class="go" data-visit="' + escape(a.slug) + '">' + icon("walk") + "Visit desk</button>";
   function team() {
+    const { done, running } = desk.counts();
+    const runningByDesk = new Map(running.map((j) => [j.slug, j]));
     const list = people.slice(page * 5, page * 5 + 5).sort((a, b) => rowRank(a) - rowRank(b));
     const count = Math.ceil(people.length / 5);
     const heading =
-      '<div class="line"><h2>On this floor</h2><span class="dim">' + list.length + " agents</span></div>";
+      '<div class="line heading"><h2>Your team</h2><span class="count">' + people.length + "</span></div>";
     const floors =
       count > 1
         ? '<div class="line"><button data-page="-1" ' +
@@ -355,60 +371,77 @@
         : "";
     const roster = list
       .map((a) => {
-        const n = byAgent.get(a.slug)?.length || 0;
-        const summary = a.active
-          ? a.state
-          : a.state === "Idle" && n
-            ? (saved ? "" : "Idle · ") + n + " task" + (n === 1 ? "" : "s")
-            : a.state;
-        const text = a.active ? a.info : summary;
+        const active = runningByDesk.get(a.slug);
+        const text = active
+          ? active.status === "queued"
+            ? "Queued"
+            : "Working"
+          : a.active
+            ? a.state
+            : a.state === "Idle"
+              ? "Available"
+              : a.state;
         return (
-          '<button class="entry" data-seat="' +
+          '<div class="roster-row"><button class="entry" data-seat="' +
           escape(a.slug) +
           '">' +
           avatar(a) +
           '<span class="copy"><strong>' +
           escape(a.name) +
           '</strong><small class="' +
-          (a.active ? "ok" : a.raw === "offline" ? "offline" : "") +
+          (a.active ? "ok" : "") +
           '">' +
-          (a.active || a.raw === "offline" ? dot : "") +
-          escape(a.active ? a.state + " · " + text : text) +
-          "</small></span>" +
-          icon("next") +
-          "</button>"
+          escape(text) +
+          "</small></span></button>" +
+          (active
+            ? desk.stopButton(active)
+            : '<button class="quick-chat icon" data-talkto="' +
+              escape(a.slug) +
+              '" aria-label="Talk to ' +
+              escape(a.name) +
+              '" title="Talk to ' +
+              escape(a.name) +
+              '">' +
+              icon("say") +
+              "</button>") +
+          "</div>"
         );
       })
       .join("");
-    const complete = tasks.filter((t) => t.status === "done").length;
-    const blocked = tasks.filter((t) => t.status === "blocked" || t.status === "error").length;
-    const metrics = data.board
-      ? '<div class="metrics">' +
-        metric(complete, "Done") +
-        metric(blocked, "Blocked") +
-        metric(drafts.length, "Drafts") +
-        "</div>"
-      : "";
-    const review = snapshot.review;
-    const card = review
-      ? '<button class="card" data-review="1"><span class="line"><strong class="warm">Founder review</strong>' +
+    const blocked = tasks.filter((t) => ["blocked", "error"].includes(t.status)).length;
+    function link(key, svg, label, n) {
+      return (
+        '<button class="indexline" data-' +
+        key +
+        '="1">' +
+        icon(svg) +
+        "<span>" +
+        label +
+        "</span>" +
+        (n ? "<b>" + n + "</b>" : "") +
         icon("next") +
-        "</span><p>" +
-        escape(review.summary) +
-        "</p></button>"
-      : data.idea
-        ? '<div class="card">' + eyebrow("Current offer") + paragraph(data.idea) + "</div>"
-        : "";
+        "</button>"
+      );
+    }
     return (
-      colleagues() +
       heading +
+      colleagues() +
       floors +
       '<div class="roster">' +
-      (roster ||
-        empty("No agents are connected. Run the office from your initialized Paperclip workspace.")) +
+      (roster || empty("No connected agents.")) +
       "</div>" +
-      metrics +
-      card
+      (running.length || done.length || blocked || snapshot.review || data.idea
+        ? '<section class="attention">' +
+          (running.length ? link("running", "history", "In progress", running.length) : "") +
+          (done.length ? link("inbox", "assign", "Needs review", done.length) : "") +
+          (blocked ? link("blocked", "alert", "Blocked", blocked) : "") +
+          (snapshot.review
+            ? link("review", "report", "Founder review")
+            : data.idea
+              ? "<details><summary>Current offer</summary>" + paragraph(data.idea) + "</details>"
+              : "") +
+          "</section>"
+        : "")
     );
   }
   function taskCard(t, who = true) {
@@ -483,60 +516,100 @@
   }
   function taskView() {
     const t = taskIds.get(detail.id);
-    const head = back(detail.from || "log", detail.from ? "Desk" : "All tasks");
-    if (!t) return head + empty("This task is outside the current time or board window.");
-    const a = bySlug(t.slug);
-    const comments = t.comments.slice().sort(recent);
-    const name = a
-      ? '<button data-seat="' +
-        escape(a.slug) +
-        '" class="entry">' +
-        avatar(a) +
-        '<span class="copy"><strong>' +
-        escape(a.name) +
-        "</strong><small>Open desk</small></span>" +
-        icon("next") +
+    const head = back(detail.from || "log", detail.from ? "Desk" : "Tasks");
+    if (!t) return head + empty("Outside this board or time range.");
+    const a = bySlug(t.slug),
+      comments = t.comments.slice().sort(recent),
+      j = desk.jobFor(t);
+    const blocked = ["blocked", "error", "cancelled", "canceled"].includes(t.status);
+    const original = j?.text || t.description || "";
+    const related =
+      t.note &&
+      tasks.find(
+        (q) =>
+          q.id !== t.id &&
+          q.projectId === t.projectId &&
+          q.code &&
+          t.note.split(/[^A-Za-z0-9_-]+/).includes(q.code),
+      );
+    const source = related
+      ? '<button class="soft" data-task="' +
+        escape(related.id) +
+        '">' +
+        icon("report") +
+        "Open " +
+        escape(related.code) +
         "</button>"
-      : "<p>Unassigned</p>";
+      : "";
+    const talk = a
+      ? '<button class="talk-link" data-talkto="' +
+        escape(a.slug) +
+        '" data-project="' +
+        escape(t.projectId) +
+        '">' +
+        avatar(a) +
+        "<strong>" +
+        escape(a.name) +
+        "</strong>" +
+        icon("say") +
+        "Talk</button>"
+      : "";
+    const retry =
+      a && blocked && desk.enabled() && !related && !(j?.stopRequested && j.status === "blocked")
+        ? '<button class="soft" data-retask="' + escape(t.id) + '">' + icon("retry") + "Edit & retry</button>"
+        : "";
     const replay =
       saved && t.started && t.finished
-        ? '<button class="go" data-seek="' + escape(t.id) + '">' + icon("play") + "Replay this task</button>"
+        ? '<button class="quiet" data-seek="' + escape(t.id) + '">' + icon("play") + "Replay task</button>"
         : "";
+    const body = comments[0]?.body;
+    const summary = blocked && t.note ? t.note : body;
+    const past = comments.slice(summary === body ? 1 : 0);
     return (
       head +
-      '<div class="line"><b class="dim">' +
+      '<div class="line"><small>' +
       escape(t.code) +
-      "</b>" +
+      "</small>" +
       status(t.status) +
-      '</div><h2 style="margin:10px 0">' +
+      '</div><h2 class="tasktitle">' +
       escape(t.title) +
       "</h2>" +
-      name +
-      "<p>Created " +
+      talk +
+      '<div class="rowactions">' +
+      desk.stopButton(j) +
+      source +
+      retry +
+      "</div>" +
+      (summary
+        ? '<section class="result ' +
+          (blocked ? "issue" : "") +
+          '"><div class="line"><h3>' +
+          (blocked ? "What happened" : "Latest report") +
+          "</h3>" +
+          (summary === body
+            ? '<button type="button" data-copyreport="' +
+              escape(t.id) +
+              '" class="icon" aria-label="Copy report" title="Copy report">' +
+              icon("copy") +
+              "</button>"
+            : "") +
+          "</div>" +
+          paragraph(summary) +
+          "</section>"
+        : empty("No comments yet.")) +
+      desk.review(t) +
+      (original ? "<details><summary>Assignment</summary>" + paragraph(original) + "</details>" : "") +
+      (t.note && summary !== t.note
+        ? "<details><summary>Review notes</summary>" + paragraph(t.note) + "</details>"
+        : "") +
+      "<details><summary>Work log</summary><p>Created " +
       at(t.created) +
       (t.started ? "<br>Started " + at(t.started) : "") +
       (t.finished ? "<br>Finished " + at(t.finished) : "") +
       "</p>" +
+      past.map((c) => "<small>" + at(c.at) + "</small>" + paragraph(c.body)).join("") +
       replay +
-      '<div class="stack">' +
-      (t.note ? note("Coordinator check", t.note) : "") +
-      "</div>" +
-      eyebrow("Work log") +
-      "<p>Agent comments can contain errors. Only the founder can authorize an action.</p>" +
-      (comments.length
-        ? comments
-            .map(
-              (c) =>
-                '<div class="stack"><span class="dim">' + at(c.at) + "</span>" + paragraph(c.body) + "</div>",
-            )
-            .join("")
-        : empty("No comments reported yet.")) +
-      rule +
-      desk.review(t) +
-      eyebrow("Assignment") +
-      paragraph(
-        desk.ledger()?.jobs?.find((j) => j.taskId === t.id)?.text || t.description || "No description.",
-      )
+      "</details>"
     );
   }
   function draftCard(d) {
@@ -607,6 +680,17 @@
   function directory() {
     const extra = desk.view(activeTab, detail, taskCard);
     if (extra) return extra;
+    if (detail?.type === "blocked")
+      return (
+        back("team", "Team") +
+        '<h2>Blocked tasks</h2><div class="stack">' +
+        (cards(
+          "blocked",
+          tasks.filter((t) => ["blocked", "error"].includes(t.status)),
+          (t) => taskCard(t),
+        ) || empty("No blockers.")) +
+        "</div>"
+      );
     if (detail?.type === "seat") return seat(detail.slug);
     if (detail?.type === "task") return taskView();
     if (detail?.type === "draft") return draftView();
@@ -615,14 +699,9 @@
     const mail = activeTab === "drafts";
     return (
       "<h2>" +
-      (mail ? "Outreach drafts" : "Task history") +
-      '</h2><p style="margin-top:6px">' +
-      (mail
-        ? data.meta
-          ? "Coordinator-reviewed CRM drafts. Sending is disabled."
-          : "Open CRM records. This view cannot send mail."
-        : "Open a task to inspect the assignment and the reported work.") +
-      "</p>" +
+      (mail ? "Drafts" : "Tasks") +
+      "</h2>" +
+      (mail ? "<p>Unsent · Review only</p>" : "") +
       search(mail ? "Search companies or email" : "Search tasks, reports or agents", results)
     );
   }
@@ -674,6 +753,7 @@
     );
     document.body.classList.toggle("owner", !!desk.ledger());
     document.body.classList.toggle("replay", saved);
+    document.body.classList.toggle("practice", !!practice);
     $("roomlabel").hidden = !walk;
     $("number").textContent = String(page + 1).padStart(2, "0");
     $("jobs").textContent = tasks.length;
@@ -686,6 +766,22 @@
       ...data.warnings,
     ];
     renderResults = null;
+    const active = desk.counts().running.length;
+    $("busy").hidden = !active;
+    $("busy-count").textContent = active + " active";
+    $("project").textContent = desk.project()?.name || data.project || data.company + " studio";
+    $("workspace").hidden = desk.enabled() && !practice;
+    $("new-task").hidden = !people.length || saved || !desk.enabled();
+    $("panel-tools").hidden = !!detail || activeTab !== "team";
+    const switchLabel = saved && file && people.length && window.officePractice;
+    $("workspace").innerHTML =
+      icon(switchLabel ? "cube" : "bolt") + (switchLabel ? "Open workspace" : "Connect live AI");
+    inspector.classList.toggle(
+      "chatting",
+      detail?.type === "conversation" && desk.enabled() && !!desk.project(),
+    );
+    document.body.classList.toggle("in-chat", detail?.type === "conversation");
+    updateDock();
     const html =
       (warning.length ? '<div class="stack">' + note("Source status", warning.join(" ")) + "</div>" : "") +
       directory();
@@ -697,8 +793,13 @@
       const composing = document.activeElement?.id === "message";
       const input = $("message"),
         selection = composing ? [input.selectionStart, input.selectionEnd] : [];
-      const autoScroll =
-        !!$("messages") && inspector.scrollHeight - inspector.scrollTop - inspector.clientHeight < 95;
+      const stream = $("messages"),
+        offset = stream?.scrollTop || 0;
+      const autoScroll = stream && stream.scrollHeight - offset - stream.clientHeight < 60;
+      const expanded = Array.from(
+        inspector.querySelectorAll?.("details[open]") || [],
+        (el) => el.querySelector("summary")?.textContent,
+      );
       const first = !lastContent;
       lastContent = html;
       inspector.innerHTML = html;
@@ -710,7 +811,15 @@
         $("message").focus({ preventScroll: true });
         $("message").setSelectionRange(...selection);
       }
-      inspector.scrollTop = detail?.kind === "chat" && (first || autoScroll) ? inspector.scrollHeight : y;
+      inspector.scrollTop = first ? 0 : y;
+      if ($("message")?.style && $("message")?.value) desk.sizeMessage($("message"));
+      const next = $("messages");
+      if (next)
+        next.scrollTop =
+          detail?.kind === "chat" && (first || autoScroll) ? next.scrollHeight : first ? 0 : offset;
+      if (!first)
+        for (const el of inspector.querySelectorAll?.("details") || [])
+          if (expanded.includes(el.querySelector("summary")?.textContent)) el.open = true;
     }
   }
 
@@ -868,6 +977,7 @@
   function show(report) {
     data = report;
     const latest = stamp(data.at);
+    if (!saved) $("transport").hidden = true;
     if (saved) {
       const times = [
         ...data.tasks.map((t) => stamp(t.created)),
@@ -888,27 +998,37 @@
     }
     $("project").textContent = data.project || data.company + " studio";
     const linked = data.board || data.crm;
-    $("connection").className = saved ? "" : stale || !linked ? "stale" : "fresh";
+    const live = !file && desk.enabled();
+    $("connection").className = live ? "fresh" : stale || !linked ? "stale" : "";
     $("connection").innerHTML =
-      (saved ? icon("history") : "") +
-      (saved
-        ? "Saved run"
-        : stale
-          ? "Disconnected"
-          : !linked
-            ? "Offline"
-            : (data.board ? "Live board" : "CRM only") + (data.mode === "test" ? " · Test" : ""));
-    if (desk.enabled())
-      $("connection").innerHTML =
-        '<span class="dot"></span>Founder' + (data.mode === "test" ? " · Test" : "");
-    $("connection").title = "Sources · " + at(latest);
+      (saved ? icon("history") : dot) +
+      (practice
+        ? "Local demo"
+        : saved
+          ? "Replay"
+          : stale
+            ? "Disconnected"
+            : live
+              ? "Live" + (data.mode === "test" ? " · Test" : "")
+              : linked
+                ? "Read only"
+                : "Offline") +
+      icon("down");
+    $("connection").title = practice
+      ? "Local workspace · No AI calls"
+      : saved
+        ? "View saved run or switch to local workspace"
+        : "Connection · " + at(latest);
     frame(latest);
   }
   let generation = 0,
     timer,
     validator;
   async function refresh(poll = false) {
-    if (saved) return;
+    if (file) {
+      if (practice) show(practice.snapshot());
+      return;
+    }
     const id = ++generation;
     clearTimeout(timer);
     if (poll && document.hidden) return;
@@ -984,7 +1104,9 @@
     }
   }
   document.addEventListener("visibilitychange", () => {
-    if (saved) syncClock();
+    if (practice) {
+      if (!document.hidden) show(practice.snapshot());
+    } else if (saved) syncClock();
     else if (document.hidden) clearTimeout(timer);
     else refresh(true);
   });
@@ -1033,57 +1155,213 @@
         : '<label class="project-select"><span>Render quality</span><select id="render-quality">' +
           '<option value="auto">Auto</option><option value="native">Native</option><option value="eco">Eco</option></select></label>' +
           '<label class="project-select"><input type="checkbox" id="render-meter">Show frame meter</label>') +
-        "<p><strong>Overview</strong> &nbsp; Drag the scene to rotate. Scroll or use + and − to zoom. Select a desk or its name to inspect work.</p>" +
-        "<p><strong>Walk</strong> &nbsp; Move with WASD or the arrow keys. Hold Shift to go faster. Drag to look around. On touchscreens use the movement pad.</p>" +
-        "<p><strong>Inspect</strong> &nbsp; Aim at an agent, a desk or a project board and press E. In Walk mode, Watch team replays the most recent completed handoff on this floor. These movements illustrate recorded tasks. They never reissue instructions. Select a task to read its report. Press Escape to leave a desk or return to the overview.</p>" +
-        "<p><strong>Team</strong> &nbsp; Use T to toggle the directory on small screens. Select an agent and choose Visit desk to jump there.</p>" +
-        (saved
-          ? "<p><strong>Replay</strong> &nbsp; Play or scrub through saved activity. The rightmost control jumps to the final reports. Select Saved run for timing details.</p>"
-          : "") +
-        "<p><strong>Rooms</strong> &nbsp; Walk down the main corridor or choose a department or project from Rooms. Press R to reopen the directory.</p>" +
-        (desk.enabled()
-          ? "<p><strong>Founder</strong> &nbsp; Press E at a desk for Talk, Assign and manager goals. Use Activity to follow a job. Review the version shown before approving a report or requesting changes. No email or payments are authorized.</p>"
-          : "<p>This view is read-only. Start the live office with the --control option to contact your agents.</p>"),
+        '<div class="keys"><span>Walk</span><kbd>W A S D</kbd><span>Look around</span><kbd>Drag</kbd><span>Talk to agent</span><kbd>E</kbd><span>Quick message</span><kbd>/</kbd><span>Team</span><kbd>T</kbd><span>Rooms</span><kbd>R</kbd><span>Close</span><kbd>Esc</kbd></div>' +
+        "<details><summary>Working with agents</summary><p>Talk to ask a question. Assign gives one agent a task. Delegate lets a manager split a goal. Open Activity to stop or review work.</p><p>Approvals accept a report only. Sending email and spending money are separate decisions.</p></details>",
     );
+  function switchMode(toLocal) {
+    if (!file) return;
+    if ($("modal").open) $("modal").close();
+    toggle(false);
+    studio.finishTour?.();
+    practice = null;
+    desk.reset();
+    saved = !toLocal;
+    if (toLocal) {
+      localWorkspace ??= window.officePractice(window.OFFICE_RUN, () => {
+        if (practice) show(practice.snapshot());
+      });
+      practice = localWorkspace;
+    }
+    lastEvent = -1;
+    lastContent = "";
+    query = "";
+    limits.clear();
+    activeTab = "team";
+    detail = selected = null;
+    show(practice ? practice.snapshot() : window.OFFICE_RUN);
+  }
   $("connection").onclick = () => {
     if (!data) return;
-    const info = saved
-      ? "Saved run, opened offline. The timeline uses recorded task and comment times. Earlier task states are reconstructed, and missing intervals are left idle."
-      : "Checking for changes every three seconds while this tab is visible.";
+    const canSwitch = file && window.officePractice && people.length;
     dialog(
-      "Data sources",
-      "<p>" +
-        info +
-        "</p><p><strong>" +
+      practice ? "Local demo" : saved ? "Saved replay" : desk.enabled() ? "Live office" : "Connection",
+      (practice
+        ? "<p>Chat searches saved reports. Assign and Delegate build local checklists. No AI calls or emails.</p><p>" +
+          (practice.persistent ? "Saved in this browser." : "Changes last until you close this tab.") +
+          "</p>"
+        : saved
+          ? "<p>This is read-only history. Open the local workspace to try the controls.</p>"
+          : "<p>" +
+            (desk.enabled()
+              ? "Your commands go to the connected Paperclip board."
+              : "Open the private founder URL to manage work.") +
+            "</p>") +
+        (!desk.enabled() || practice
+          ? '<button class="go" id="launch-live">' + icon("bolt") + "Connect live AI</button>"
+          : "") +
+        (canSwitch
+          ? '<button class="quiet" id="change-mode">' +
+            icon(saved ? "cube" : "history") +
+            (saved ? "Open local workspace" : "Replay original run") +
+            "</button>"
+          : "") +
+        (practice ? '<button id="erase" class="quiet">Reset local changes</button>' : "") +
+        "<details><summary>Data sources</summary><p>" +
         at(data.at) +
-        "</strong> · " +
-        escape(Intl.DateTimeFormat().resolvedOptions().timeZone) +
-        "</p>" +
-        "<p>Paperclip board " +
-        (data.board ? "available" : "unavailable") +
         " · " +
         data.tasks.length +
-        " tasks<br>" +
-        escape(explain(data.mode || "unknown")) +
-        " CRM " +
-        (data.crm ? "available" : "unavailable") +
-        " · " +
-        data.drafts.length +
-        " open drafts</p>" +
+        " tasks · " +
+        drafts.length +
+        " drafts</p>" +
         (data.meta
-          ? "<p><strong>" +
+          ? "<p>" +
             escape(data.meta.engine) +
             " · " +
             escape(data.meta.model) +
-            "</strong><br>" +
+            "</p><p>" +
             escape(data.meta.attribution) +
             "</p><p>" +
             escape(data.meta.timing) +
             "</p>"
           : "") +
-        "<p>Each screen shows a task title and status. The animation represents reported work. It is not a screen recording. All times use this browser’s time zone.</p>" +
-        (data.warnings.length ? "<p>" + escape(data.warnings.join(" ")) + "</p>" : ""),
+        (data.warnings.length ? "<p>" + escape(data.warnings.join(" ")) + "</p>" : "") +
+        "</details>",
     );
+    if ($("change-mode")) $("change-mode").onclick = () => switchMode(saved);
+    if ($("launch-live"))
+      $("launch-live").onclick = () => {
+        modal.close();
+        desk.setup(true);
+      };
+    if ($("erase"))
+      $("erase").onclick = () => {
+        dialog(
+          "Reset local changes?",
+          '<p>This removes your local tasks, messages and decisions. The saved run stays intact.</p><button class="danger" id="reset-confirm">Reset local changes</button>',
+        );
+        $("reset-confirm").onclick = () => {
+          practice.reset();
+          switchMode(true);
+        };
+      };
+  };
+  const target = () => {
+    const chosen = bySlug(walk && focused) || bySlug(preferred) || bySlug(selected);
+    if (chosen && chosen.floor === page) return chosen;
+    const here = people.slice(page * 5, page * 5 + 5);
+    return here.find((a) => desk.manager(a.slug)) || here[0];
+  };
+  function updateDock() {
+    const a = target();
+    if (!a) {
+      $("dock").hidden = true;
+      return;
+    }
+    $("dock").hidden = !!(walk && focused?.startsWith("project:")) || saved;
+    const k = [a.slug, a.name, a.active, desk.manager(a.slug), desk.enabled()].join(":");
+    if (k === dockKey) return;
+    dockKey = k;
+    $("recipient").innerHTML = avatar(a) + "<strong>" + escape(a.name) + "</strong>" + icon("down");
+    $("delegate").hidden = !desk.manager(a.slug);
+    $("assign-task").classList.toggle("primary", !desk.manager(a.slug));
+  }
+  function picker(action) {
+    dialog(
+      action ? "Assign to" : "Choose an agent",
+      '<input id="choose-query" type="search" placeholder="Search team…" aria-label="Search team"><div id="choose-results"></div>',
+    );
+    const render = () => {
+      const q = $("choose-query").value.trim().toLowerCase();
+      const rows = people
+        .filter((a) => [a.name, a.slug, a.role].join(" ").toLowerCase().includes(q))
+        .sort((a, b) => rowRank(a) - rowRank(b));
+      $("choose-results").innerHTML =
+        rows
+          .slice(0, 30)
+          .map(
+            (a) =>
+              '<button class="entry" data-pick="' +
+              escape(a.slug) +
+              '">' +
+              avatar(a) +
+              '<span class="copy"><strong>' +
+              escape(a.name) +
+              "</strong><small>Floor " +
+              (a.floor + 1) +
+              "</small></span>" +
+              icon("next") +
+              "</button>",
+          )
+          .join("") +
+        (rows.length > 30 ? "<p>Search to narrow results.</p>" : rows.length ? "" : empty("No matches."));
+    };
+    $("choose-results").onclick = (e) => {
+      const id = e.target.closest("button")?.dataset.pick;
+      if (!bySlug(id)) return;
+      modal.close();
+      preferred = selected = id;
+      page = floorOf(id);
+      if (action) desk.compose(id, action);
+      else {
+        if (walk) jump(id);
+        paint();
+      }
+    };
+    $("choose-query").oninput = render;
+    render();
+    $("choose-query").focus();
+  }
+  $("recipient").onclick = () => picker();
+  $("new-task").onclick = () => picker("assign");
+  $("talk").onclick = () => {
+    if (target()) desk.compose(target().slug);
+  };
+  $("assign-task").onclick = () => {
+    if (target()) desk.compose(target().slug, "assign");
+  };
+  $("delegate").onclick = () => {
+    if (target()) desk.compose(target().slug, "goal");
+  };
+  $("workspace").onclick = () =>
+    saved && file && people.length && window.officePractice ? switchMode(true) : desk.setup(true);
+  $("busy").onclick = () => open("activity", { type: "running" });
+  $("project-menu").onclick = () => {
+    if (!data) return;
+    dialog(
+      "Projects",
+      '<div class="stack">' +
+        (data.projects || [])
+          .map(
+            (p) =>
+              '<button class="indexline" data-pid="' +
+              escape(p.id) +
+              '">' +
+              icon("roomsicon") +
+              "<span>" +
+              escape(p.name) +
+              "</span>" +
+              (desk.project()?.id === p.id ? icon("tick") : icon("next")) +
+              "</button>",
+          )
+          .join("") +
+        (desk.enabled() ? '<button id="make-project" class="quiet">+ New project</button>' : "") +
+        "</div>",
+    );
+    $("explain")
+      .querySelectorAll("[data-pid]")
+      .forEach(
+        (b) =>
+          (b.onclick = () => {
+            modal.close();
+            desk.setProject(b.dataset.pid);
+            open("rooms", { type: "project", id: b.dataset.pid });
+          }),
+      );
+    if ($("make-project"))
+      $("make-project").onclick = () => {
+        modal.close();
+        desk.newProject();
+      };
   };
   $("exit").onclick = () => modal.close();
   $("full").hidden = !document.fullscreenEnabled;
@@ -1136,6 +1414,28 @@
     };
     b.onlostpointercapture = b.onpointercancel = b.onpointerup = () => studio.press(b.dataset.key, false);
   });
+  async function copy(text, element) {
+    try {
+      await navigator.clipboard.writeText(text);
+      desk.showNotice("Copied");
+    } catch {
+      if (!element || element.hidden) {
+        dialog(
+          "Copy text",
+          '<textarea id="copy-this" readonly rows="5">' +
+            escape(text) +
+            "</textarea><p>Select and copy the text.</p>",
+        );
+        $("copy-this").select();
+        return;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      desk.showNotice("Press Ctrl+C to copy");
+    }
+  }
   inspector.oninput = (e) => {
     if (e.target.id === "find" && renderResults) {
       query = e.target.value;
@@ -1148,6 +1448,19 @@
     const b = e.target.closest("button");
     if (!b || !data) return;
     const d = b.dataset;
+    if (d.blocked) return open("log", { type: "blocked" });
+    if (d.running) return open("activity", { type: "running" });
+    if (d.copybrief) {
+      const j = desk.ledger()?.jobs?.find((v) => v.id === d.copybrief);
+      if (j) copy(j.text);
+      return;
+    }
+    if (d.copyreport) {
+      const t = taskIds.get(d.copyreport);
+      const content = t?.comments.slice().sort(recent)[0]?.body;
+      if (content) copy(content, b.closest(".result").querySelector(".prose"));
+      return;
+    }
     if (d.more) {
       limits.set(d.more, (limits.get(d.more) || batchSize) + batchSize);
       paint();
@@ -1174,6 +1487,7 @@
       const owner = taskIds.get(d.task)?.slug;
       const from = detail?.type === "seat" ? detail.slug : null;
       selected = owner;
+      if (owner) preferred = owner;
       open("log", { type: "task", id: d.task, from });
     } else if (d.draft) open("drafts", { type: "draft", id: d.draft });
     else if (d.review) open("team", { type: "review" });
@@ -1202,6 +1516,10 @@
       else if (walk) studio.setWalk(false);
       else if (detail) open(activeTab);
     }
+    if (e.key === "/" && !e.repeat) {
+      e.preventDefault();
+      $("talk").click();
+    }
     if (e.code === "KeyR" && !e.repeat) $("rooms").click();
     if (e.key === "?" && !e.repeat) $("helpbtn").click();
     if (e.code === "KeyT" && !e.repeat) {
@@ -1210,6 +1528,8 @@
     }
   });
   startRoom();
-  if (saved) show(window.OFFICE_RUN);
+  if (file && window.officePractice && window.OFFICE_RUN.agents?.length && window.OFFICE_RUN.projects?.length)
+    switchMode(true);
+  else if (saved) show(window.OFFICE_RUN);
   else refresh();
 })();

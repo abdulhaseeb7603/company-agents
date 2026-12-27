@@ -3,6 +3,7 @@
 window.makeDesk = function ({
   $,
   saved,
+  offline,
   escape: esc,
   bySlug,
   cards,
@@ -44,19 +45,26 @@ window.makeDesk = function ({
   const headers = () => (key ? { Authorization: "Bearer " + key } : {});
   const report = () => state().data || {};
   const ledger = () => report().control || report().history;
+  const local = () => !!(saved && offline() && report().local);
+  const replay = () => saved && !local();
   const enabled = () =>
-    !saved &&
-    !!key &&
-    !!report().control &&
-    report().board &&
-    report().projectsAvailable !== false &&
-    !state().stale;
+    local() ||
+    (!saved &&
+      !!key &&
+      !!report().control &&
+      report().board &&
+      report().projectsAvailable !== false &&
+      !state().stale);
   // Snapshot-local indexes. Never carry an approval over to a new report version.
   const projects = () => report().projects || [];
   let jobs = [],
     projectIds = new Map(),
     managers = new Set();
-  const decisions = new Map();
+  const decisions = new Map(),
+    activeGoals = new Set(),
+    failedStops = new Set(),
+    cancelledGoals = new Set(),
+    jobByTask = new Map();
   function index() {
     const { people, now, taskIds } = state();
     managers = new Set(people.map((a) => a.manager).filter(Boolean));
@@ -64,6 +72,18 @@ window.makeDesk = function ({
     const log = ledger();
     jobs = (log?.jobs || []).filter((j) => Date.parse(j.at) <= now);
     decisions.clear();
+    jobByTask.clear();
+    activeGoals.clear();
+    failedStops.clear();
+    cancelledGoals.clear();
+    for (const j of jobs) {
+      if (j.taskId) jobByTask.set(j.taskId, j);
+      if (j.parent && ["delegate", "summary"].includes(j.action)) {
+        if (["queued", "running", "dispatching", "cancelling"].includes(j.status)) activeGoals.add(j.parent);
+        if (j.stopRequested && j.status === "blocked") failedStops.add(j.parent);
+        if (["cancelled", "canceled"].includes(j.status)) cancelledGoals.add(j.parent);
+      }
+    }
     for (const d of log?.approvals || []) {
       if (!decisions.has(d.taskId) && taskIds.get(d.taskId)?.version === d.version && Date.parse(d.at) <= now)
         decisions.set(d.taskId, d);
@@ -100,16 +120,32 @@ window.makeDesk = function ({
     "</button>";
   const roleColor = (a) => '<i class="dot" style="--agent:' + a.color + '"></i>';
   const workspaceLink = () =>
-    '<button type="button" class="setup" data-setup>How to enable live controls ' +
-    icon("next") +
-    "</button>";
-  function setup() {
+    button("setup", "1", replay() ? "Open local workspace" : "Connect live AI", "setup");
+  function setup(force = false) {
+    if (replay() && !force) return $("connection").click();
     dialog(
-      "Open the live office",
-      "<p>Install the updated Company Agents CLI, then open a terminal in your initialized company directory. Run</p><pre>company-agents office --control</pre>" +
-        "<p>Open the private URL printed in that terminal. It gives this tab permission to create jobs and record decisions. Keep it private.</p>" +
-        "<p>Saved runs show past work. They never contact an agent or change a board. The live team requires Paperclip and a configured model.</p>",
+      "Connect live AI",
+      "<p>In your initialized company folder, run this command.</p><pre>company-agents office --control</pre>" +
+        '<button type="button" id="copy-launch" class="soft">' +
+        icon("copy") +
+        "Copy command</button>" +
+        "<p>Open the private URL printed in the terminal. Look for <b>Live</b> in the header.</p>" +
+        "<details><summary>First time here?</summary><p>Install the CLI and start Docker. In an empty folder, run <b>company-agents init</b>. Choose Venture and DeepSeek, then enter your key at the masked prompt.</p><p>For an existing company, update the worker and use <b>company-agents model</b> with Paperclip stopped.</p></details>" +
+        (saved ? "<p>Local plans stay in this browser. The live office uses its own board.</p>" : ""),
     );
+    $("copy-launch").onclick = async (e) => {
+      const b = e.currentTarget;
+      try {
+        await navigator.clipboard.writeText("company-agents office --control");
+        b.textContent = "Copied";
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents($("explain").querySelector("pre"));
+        window.getSelection().removeAllRanges();
+        window.getSelection().addRange(range);
+        b.textContent = "Press Ctrl+C to copy";
+      }
+    };
   }
   function chooseProject() {
     if (!projectIds.has(project)) {
@@ -208,7 +244,7 @@ window.makeDesk = function ({
       button("compose", "chat", enabled() ? "Talk" : "History") +
       (enabled()
         ? button("compose", "assign", "Assign") +
-          (manager(a.slug) ? button("compose", "goal", "Set goal", "primary") : "")
+          (manager(a.slug) ? button("compose", "goal", "Delegate", "primary") : "")
         : "") +
       "</div>"
     );
@@ -218,7 +254,11 @@ window.makeDesk = function ({
       done = state().tasks.filter(
         (t) => t.status === "done" && t.comments.length && t.version && !decision(t),
       );
-    return { jobs, done };
+    return {
+      jobs,
+      done: done.filter((t) => (!local() || t.local) && jobByTask.get(t.id)?.action !== "chat"),
+      running: jobs.filter(liveJob),
+    };
   }
   function chain(job) {
     const rows = actions();
@@ -226,81 +266,149 @@ window.makeDesk = function ({
     const parent = rows.find((j) => j.id === goal && j.action === "goal");
     return parent ? [parent, ...rows.filter((j) => j.parent === goal)] : [job];
   }
+  function liveJob(j) {
+    return (
+      enabled() &&
+      (!local() || j.local) &&
+      ["queued", "dispatching", "running", "cancelling"].includes(j.status)
+    );
+  }
+  function hasTeam(j) {
+    return j.action === "goal" && activeGoals.has(j.id);
+  }
+  function canStop(j) {
+    return !!j && (liveJob(j) || (enabled() && (!local() || j.local) && j.status === "done" && hasTeam(j)));
+  }
+  const stopped = (j) =>
+    j.status === "cancelled" ||
+    j.status === "canceled" ||
+    (j.action === "goal" &&
+      j.status === "done" &&
+      j.stopRequested &&
+      !j.error &&
+      !hasTeam(j) &&
+      cancelledGoals.has(j.id) &&
+      !failedStops.has(j.id));
   function jobLabel(j) {
     const t = task(j.taskId);
-    if (t && decision(t)) return decision(t).decision === "approved" ? "approved" : "changes requested";
-    if (saved && t) return t.status.replaceAll("_", " ");
-    if (saved && state().now < Date.parse(report().at)) return "queued";
-    return j.status;
+    if (t && decision(t)) return decision(t).decision === "approved" ? "Approved" : "Changes requested";
+    if (replay() && t) return t.status.replaceAll("_", " ");
+    if (replay() && state().now < Date.parse(report().at)) return "Queued";
+    if (stopped(j)) return "Stopped";
+    if (j.status === "cancelling" || (j.stopRequested && hasTeam(j))) return "Stopping";
+    if (j.stopRequested && failedStops.has(j.id)) return "Check status";
+    return hasTeam(j)
+      ? "Delegated"
+      : { running: "Working", queued: "Queued", dispatching: "Starting", done: "Done", blocked: "Blocked" }[
+          j.status
+        ] || j.status;
+  }
+  function stopButton(j) {
+    if (!canStop(j)) return "";
+    if (j.status === "cancelling" && !j.error) return '<span class="stop">Stopping…</span>';
+    const group = j.action === "goal";
+    return (
+      '<button class="stop" type="button" data-cancel="' +
+      esc(j.id) +
+      '">' +
+      icon("stop") +
+      (j.status === "cancelling" ? (j.error ? "Retry stop" : "Stopping…") : group ? "Stop team" : "Stop") +
+      "</button>"
+    );
+  }
+  function jobFor(t) {
+    return jobByTask.get(t.id);
   }
   function jobCard(j, expand = false) {
-    const t = task(j.taskId);
-    const s = jobLabel(j);
-    const result = saved ? t?.comments?.[0]?.body : j.result || t?.comments?.[0]?.body;
-    const reply = (saved && state().now < Date.parse(report().at) ? null : j.error) || result;
+    const t = task(j.taskId),
+      label = jobLabel(j);
+    const result = replay() ? t?.comments?.[0]?.body : j.result || t?.comments?.[0]?.body;
+    const reply = (replay() && state().now < Date.parse(report().at) ? null : j.error) || result;
     const action = expand && t ? "task" : "job";
     return (
-      '<button type="button" class="card job" data-' +
+      '<div class="jobrow"><button type="button" class="card job" data-' +
       action +
       '="' +
       esc(action === "task" ? t.id : j.id) +
-      '"><span class="line"><span class="kind">' +
+      '">' +
+      '<span class="line"><span class="kind">' +
       esc(tags[j.action] || "Job") +
       "</span>" +
-      pill(s, ["done", "approved"].includes(s) ? "done" : s) +
-      "</span><strong>" +
+      pill(label, label.toLowerCase()) +
+      "</span>" +
+      "<strong>" +
       esc(name(j.slug)) +
       "</strong>" +
-      '<p class="preview">' +
-      esc(short(j.text)) +
-      "</p>" +
-      (expand && reply ? '<span class="answer">' + esc(reply) + "</span>" : "") +
+      (expand && reply
+        ? '<span class="answer">' + esc(reply) + "</span>"
+        : '<span class="preview">' + esc(short(j.text)) + "</span>") +
       '<span class="foot">' +
       esc(t?.code || time(j.at)) +
       " · " +
       esc(projectName(j.projectId)) +
-      "</span></button>"
+      "</span></button>" +
+      (canStop(j) ? stopButton(j) : "") +
+      "</div>"
     );
   }
-  function activity() {
-    const { jobs, done } = counts();
+  function activity(onlyActive = false) {
+    const { jobs, done, running } = counts();
     const goals = new Set(jobs.filter((j) => j.action === "goal").map((j) => j.id));
-    const roots = jobs
-      .filter((j) => !goals.has(j.parent))
-      .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    const rows = (onlyActive ? running : jobs.filter((j) => !goals.has(j.parent))).sort(
+      (a, b) => Number(canStop(b)) - Number(canStop(a)) || Date.parse(b.at) - Date.parse(a.at),
+    );
     return (
-      '<h2>Activity</h2><div class="stack">' +
-      (done.length ? button("inbox", "1", "Review completed work (" + done.length + ")", "soft") : "") +
-      (cards("activity", roots, (j) => jobCard(j)) ||
-        empty(
-          "Talk to an agent, assign a task or give the manager a goal. Your requests will appear here.",
-        )) +
+      (onlyActive ? button("tab", "activity", "‹  All activity", "back") : "") +
+      "<h2>" +
+      (onlyActive ? "In progress" : "Activity") +
+      '</h2><div class="stack">' +
+      (!onlyActive && done.length ? button("inbox", "1", "Review work (" + done.length + ")", "soft") : "") +
+      (cards("activity", rows, (j) => jobCard(j)) ||
+        empty(onlyActive ? "No active jobs." : "Your assignments will appear here.")) +
       (!enabled() ? workspaceLink() : "") +
       "</div>"
     );
   }
   function flow(id) {
     const job = actions().find((j) => j.id === id);
-    if (!job)
-      return button("tab", "activity", "‹  Activity", "back") + empty("Waiting for the board to update.");
-    const list = chain(job);
-    const goal = list[0].action === "goal";
-    const plan = list[0];
+    if (!job) return button("tab", "activity", "‹  Activity", "back") + empty("Waiting for an update…");
+    const list = chain(job),
+      plan = list[0],
+      goal = plan.action === "goal";
+    const reportTask = task((goal ? list.find((j) => j.action === "summary") : job)?.taskId);
     return (
       button("tab", "activity", "‹  Activity", "back") +
-      title(projectName(job.projectId)) +
       "<h2>" +
-      (goal ? "Delegation" : esc(tags[job.action])) +
+      (goal ? "Team goal" : esc(tags[job.action] || "Task")) +
       "</h2>" +
-      (goal ? '<div class="goal-summary">' + esc(plan.text) + "</div>" : "") +
-      (goal && plan.routing ? hint("Routing · " + plan.routing) : "") +
-      (goal
-        ? hint("Open any step to inspect its report. The manager summarizes the completed assignments.")
+      (goal ? '<p class="goal-summary">' + esc(plan.text) + "</p>" : "") +
+      (!plan.local && plan.routing ? hint(plan.routing) : "") +
+      (local() && job.local
+        ? '<div class="line">' +
+          hint("Local plan · No AI calls") +
+          '<button type="button" class="inline" data-copybrief="' +
+          esc(job.id) +
+          '">' +
+          icon("copy") +
+          "Copy brief</button></div>"
         : "") +
       '<div class="stack chain">' +
       list.map((j) => jobCard(j, true)).join("") +
       "</div>" +
-      (enabled() && job.action === "chat" ? button("resume", job.id, "Continue conversation", "soft") : "")
+      (reportTask && reportTask.status === "done" && job.action !== "chat" ? review(reportTask, false) : "") +
+      (enabled() && (stopped(job) || (job.status === "blocked" && !job.stopRequested))
+        ? button("retryjob", job.id, "Edit & retry", "go")
+        : "") +
+      (enabled() && job.action === "chat" ? button("resume", job.id, "Continue chat", "soft") : "") +
+      (enabled() && job.action !== "chat"
+        ? '<button class="quiet" data-talkto="' +
+          esc(job.slug) +
+          '" data-project="' +
+          esc(job.projectId) +
+          '">Talk to ' +
+          esc(name(job.slug)) +
+          "</button>"
+        : "")
     );
   }
   function currentThread(slug) {
@@ -311,14 +419,16 @@ window.makeDesk = function ({
     return threads.has(scope) ? threads.get(scope) : latest?.thread || latest?.id;
   }
   function pendingMessage(j) {
-    if (saved && state().now < Date.parse(report().at))
+    if (replay() && state().now < Date.parse(report().at))
       return task(j.taskId)?.comments[0]?.body || "Waiting for the report…";
     return (
-      j.error ||
-      (!saved ? j.result : "") ||
+      (j.status === "cancelled" ? "Stopped" : j.error) ||
+      (!replay() ? j.result : "") ||
       task(j.taskId)?.comments[0]?.body ||
       {
-        queued: "Queued for this desk…",
+        cancelled: "Stopped",
+        cancelling: "Stopping…",
+        queued: "Queued…",
         dispatching: "Assigning…",
         running: "Working on your request…",
         blocked: "The worker could not finish. Check the task.",
@@ -355,14 +465,13 @@ window.makeDesk = function ({
       .filter((j) => j.action === "chat" && (j.thread || j.id) === thread)
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     const explanations = {
-      chat: "Ask a question about this project. The agent can refer to earlier turns in this conversation.",
-      assign:
-        "Describe one deliverable and how you will judge it. The agent will return a report for review.",
-      goal: "The manager will break down the goal, assign specialists and report back. This can start several model runs.",
+      chat: "Ask about this project",
+      assign: "Give " + a.name + " a task",
+      goal: "What should your team achieve?",
     };
     const labels = { chat: "Send", assign: "Assign task", goal: "Delegate goal" };
     const placeholders = {
-      chat: "What should I check first?",
+      chat: local() ? "Ask about tasks or blockers…" : "Message " + a.name + "…",
       assign: "Describe the task and expected result…",
       goal: "What should the team accomplish?",
     };
@@ -378,6 +487,7 @@ window.makeDesk = function ({
                 esc(a.name) +
                 "</strong>" +
                 esc(pendingMessage(j)) +
+                stopButton(j) +
                 '<div class="line"><small>' +
                 esc(time(j.at)) +
                 "</small>" +
@@ -393,81 +503,147 @@ window.makeDesk = function ({
             .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
             .map((j) => jobCard(j))
             .join("");
+    const current = jobs.filter(liveJob);
     const head =
-      '<div class="line">' +
-      button("seat", a.slug, "‹  Desk", "back") +
-      (kind === "chat" && available && messages.length
-        ? button("thread", a.slug, "New chat", "inline")
-        : "") +
-      "</div>" +
-      '<div class="entry brief">' +
+      '<section class="chat-head"><div class="line">' +
+      '<button class="entry human" data-seat="' +
+      esc(a.slug) +
+      '">' +
       avatar(a) +
       '<span class="copy"><strong>' +
       esc(a.name) +
       "</strong><small>" +
-      esc(a.state) +
-      "</small></span></div>" +
-      '<nav class="choices">' +
+      esc(a.active ? "Working" : a.state === "Idle" ? "Available" : a.state) +
+      "</small></span>" +
+      icon("next") +
+      "</button>" +
+      (kind === "chat" && available && messages.length
+        ? button("thread", a.slug, "New chat", "inline")
+        : "") +
+      "</div>" +
+      '<div class="chat-tools">' +
+      (projects().length ? projectSelect() : "") +
+      (!state().flat ? button("visit", a.slug, "Visit desk", "smallbtn") : "") +
+      "</div>" +
+      '<nav class="choices" aria-label="Interaction">' +
       ["chat", "assign", ...(manager(a.slug) ? ["goal"] : [])]
-        .map((k) =>
-          button(
-            "compose",
-            k,
-            { chat: "Talk", assign: "Assign", goal: "Goal" }[k],
-            k === kind ? "chosen" : "",
-          ),
+        .map(
+          (k) =>
+            '<button type="button" aria-pressed="' +
+            (kind === k) +
+            '" data-compose="' +
+            k +
+            '">' +
+            icon(k === "chat" ? "say" : k) +
+            { chat: "Talk", assign: "Assign", goal: "Delegate" }[k] +
+            "</button>",
         )
         .join("") +
       "</nav>" +
-      (projects().length ? projectSelect() : "");
+      (current.length && kind === "chat" && current.some((j) => j.action !== "chat")
+        ? current
+            .filter((j) => j.action !== "chat")
+            .slice(0, 1)
+            .map(
+              (j) =>
+                '<div class="working">' +
+                button("job", j.id, short(j.text), "inline") +
+                stopButton(j) +
+                "</div>",
+            )
+            .join("")
+        : "") +
+      "</section>";
     if (!available)
       return (
         head +
         '<div class="stack">' +
-        (history || empty("No recorded messages in this view.")) +
+        (history || empty(replay() ? "No recorded messages." : "This view is read-only.")) +
         "</div>" +
         workspaceLink()
       );
     if (!project)
-      return (
-        head +
-        empty("Choose or create a project before assigning work.") +
-        button("newproject", "1", "New project", "go")
-      );
+      return head + empty("Create a project first.") + button("newproject", "1", "New project", "go");
     const code = a.slug + "|" + project + "|" + kind + "|" + (kind === "chat" ? thread || "" : "");
     const form =
       '<form id="command" data-code="' +
       esc(code) +
-      '"><textarea required autocomplete="off" id="message" aria-label="Message" maxlength="1800" rows="3" placeholder="' +
+      '"><textarea required autocomplete="off" id="message" aria-label="Message" maxlength="1800" rows="2" placeholder="' +
       esc(placeholders[kind]) +
       '">' +
       esc(drafts.get(code) || "") +
       "</textarea>" +
-      '<div class="line"><button type="button" id="mic" data-dictate aria-label="Dictate a message">' +
+      '<div class="line"><button type="button" id="mic" data-dictate title="Dictate on device" aria-label="Dictate a message">' +
       icon("microphone") +
-      'Dictate</button><button class="primary" type="submit" ' +
+      "</button>" +
+      "<small>" +
+      (local()
+        ? kind === "chat"
+          ? "Local · Saved reports"
+          : "Local · Checklist only"
+        : kind === "goal"
+          ? "Uses multiple AI calls"
+          : "Shift + Enter for a new line") +
+      "</small>" +
+      '<button class="primary" type="submit" ' +
       (submitting ? "disabled" : "") +
       ">" +
       labels[kind] +
-      icon("next") +
+      icon("up") +
       "</button></div></form>";
-    const stream = '<div id="messages" aria-live="polite">' + history + "</div>";
+    const hints =
+      kind === "chat"
+        ? [
+            (manager(a.slug) || a.slug === "sales") && local() && project === report().defaultProjectId
+              ? "Any sales?"
+              : "What's blocked?",
+            "Latest report",
+            "What's next?",
+          ]
+        : kind === "assign"
+          ? ["Review blockers", "Draft a follow-up"]
+          : ["Validate an idea", "Plan outreach"];
+    const suggestions =
+      '<div class="suggestions">' + hints.map((h) => button("suggest", h, h, "suggest")).join("") + "</div>";
+    const emptyThread =
+      '<section class="blank">' +
+      avatar(a) +
+      "<h3>" +
+      esc(explanations[kind]) +
+      "</h3><p>" +
+      (local()
+        ? kind === "chat"
+          ? "Search this desk’s saved reports."
+          : "Create a local checklist without using AI."
+        : kind === "goal"
+          ? "I’ll delegate the work and summarize the results."
+          : kind === "chat"
+            ? "Ask for progress, blockers or next steps."
+            : "You’ll get a report to review.") +
+      "</p>" +
+      suggestions +
+      "</section>";
     return (
+      '<div class="conversation">' +
       head +
-      (kind !== "chat" || !messages.length ? hint(explanations[kind]) : "") +
-      (kind === "chat" ? stream + form : form + stream)
+      '<div id="messages" aria-live="polite">' +
+      (history || emptyThread) +
+      "</div>" +
+      form +
+      "</div>"
     );
   }
-  function review(t) {
-    const job = actions().find((j) => j.taskId === t.id);
-    const link = job
-      ? button(
-          "job",
-          job.id,
-          job.parent || job.action === "goal" ? "View delegation or history" : "View activity",
-          "setup",
-        )
-      : "";
+  function review(t, includeLink = true) {
+    const job = jobByTask.get(t.id);
+    const link =
+      includeLink && job
+        ? button(
+            "job",
+            job.id,
+            job.parent || job.action === "goal" ? "View delegation or history" : "View activity",
+            "setup",
+          )
+        : "";
     const d = decision(t);
     if (d)
       return (
@@ -483,13 +659,19 @@ window.makeDesk = function ({
         "</div>" +
         link
       );
-    if (!enabled() || t.status !== "done" || !t.version || !t.comments.length) return link;
+    if (
+      !enabled() ||
+      job?.action === "chat" ||
+      (local() && !t.local) ||
+      t.status !== "done" ||
+      !t.version ||
+      !t.comments.length
+    )
+      return link;
     return (
       '<div class="decision">' +
-      title("Founder decision") +
-      hint("Approval accepts this report only. It cannot send mail, publish work or spend money.") +
       '<div class="desk-actions">' +
-      button("approve", t.id, "Approve report", "primary") +
+      button("approve", t.id, "Approve", "primary") +
       button("revise", t.id, "Request changes") +
       "</div></div>" +
       link
@@ -562,6 +744,14 @@ window.makeDesk = function ({
     const requestId = retries.get(retryKey) || crypto.randomUUID();
     retries.set(retryKey, requestId);
     try {
+      if (local()) {
+        const reply = offline().submit({ ...body, requestId });
+        if (!offline().persistent)
+          showNotice("Browser storage unavailable. Changes last until this tab closes.");
+        retries.delete(retryKey);
+        await refresh();
+        return reply;
+      }
       const res = await fetch("/api/office", {
         method: "POST",
         headers: { ...headers(), "Content-Type": "application/json" },
@@ -655,7 +845,7 @@ window.makeDesk = function ({
       showNotice("Check microphone permission and the browser’s offline English speech pack.");
     input.onend = () => {
       recognition = null;
-      if ($("mic")) $("mic").textContent = "Dictate";
+      if ($("mic")) $("mic").innerHTML = icon("microphone");
     };
     try {
       recognition = input;
@@ -666,8 +856,60 @@ window.makeDesk = function ({
       showNotice("Local microphone unavailable. Type your message instead.");
     }
   }
+  function sizeMessage(el) {
+    el.style.height = "auto";
+    el.style.height = el.scrollHeight + "px";
+  }
+  function compose(slug, kind = "chat", projectId, text) {
+    if (!bySlug(slug)) return;
+    if (projectIds.has(projectId)) project = projectId;
+    if (!enabled() && kind !== "chat") return setup();
+    open("team", { type: "conversation", slug, kind });
+    const field = $("message");
+    if (!field) return;
+    if (text !== undefined) {
+      field.value = text.slice(0, field.maxLength);
+      drafts.set($("command").dataset.code, field.value);
+    }
+    sizeMessage(field);
+    if (!window.matchMedia?.("(pointer:coarse)").matches) field.focus({ preventScroll: true });
+  }
+  async function interrupt(j, b) {
+    if (!canStop(j)) return showNotice("This job already ended.");
+    const group = j.action === "goal";
+    const stop = async (btn) => {
+      const r = await send({ action: "cancel", jobId: j.id }, btn);
+      if (!r) return;
+      if (group) $("modal").close();
+      const latest = actions().find((q) => q.id === j.id);
+      showNotice(
+        latest && stopped(latest)
+          ? "Stopped"
+          : latest?.error ||
+              (latest?.status === "done" && !hasTeam(latest) ? "Job already finished" : "Stop requested"),
+      );
+    };
+    if (!group) return stop(b);
+    dialog(
+      "Stop this goal?",
+      '<p>Stop all unfinished assignments for this goal. Completed reports stay available.</p><form id="confirm"><button type="submit" class="danger">Stop team</button></form>',
+    );
+    $("confirm").onsubmit = (e) => {
+      e.preventDefault();
+      stop(e.submitter);
+    };
+  }
+  $("drawer").addEventListener("keydown", (e) => {
+    if (e.target.id === "message" && e.key === "Enter" && !e.shiftKey && !e.isComposing && !e.repeat) {
+      e.preventDefault();
+      if (!submitting && e.target.value.trim()) $("command").requestSubmit();
+    }
+  });
   $("drawer").addEventListener("input", (e) => {
-    if (e.target.id === "message") drafts.set($("command").dataset.code, e.target.value);
+    if (e.target.id === "message") {
+      drafts.set($("command").dataset.code, e.target.value);
+      sizeMessage(e.target);
+    }
   });
   $("drawer").addEventListener("change", (e) => {
     if (e.target.id === "work-project") {
@@ -704,20 +946,60 @@ window.makeDesk = function ({
     if (!b) return;
     const d = b.dataset,
       view = state().detail;
+    if (d.cancel)
+      return interrupt(
+        actions().find((j) => j.id === d.cancel),
+        b,
+      );
+    if (d.suggest && $("message")) {
+      const samples = {
+        "Review blockers": "Review the current blockers and propose a next step for each one.",
+        "Draft a follow-up": "Draft one follow-up email based on the latest report. Leave it unsent.",
+        "Validate an idea":
+          "Test whether a small business would pay for this offer. Identify evidence, risks and a low-cost experiment.",
+        "Plan outreach":
+          "Identify the best three prospects and draft personalized emails for my review. Do not send.",
+      };
+      const m = $("message");
+      m.value = samples[d.suggest] || d.suggest;
+      drafts.set($("command").dataset.code, m.value);
+      sizeMessage(m);
+      m.focus();
+      return;
+    }
+    if (d.retryjob) {
+      const j = actions().find((j) => j.id === d.retryjob);
+      if (j)
+        compose(
+          j.slug,
+          j.action === "goal" ? "goal" : j.action === "chat" ? "chat" : "assign",
+          j.projectId,
+          j.text,
+        );
+      return;
+    }
+    if (d.talkto) return compose(d.talkto, "chat", d.project);
+    if (d.retask) {
+      const t = task(d.retask);
+      if (t) compose(t.slug, "assign", t.projectId, jobFor(t)?.text || t.description || t.title);
+      return;
+    }
     if (d.room) {
       if (d.room.startsWith("project:")) {
         project = d.room.slice(8);
         wing = Math.max(0, Math.floor(projects().findIndex((p) => p.id === project) / 3));
       }
       jump(d.room);
-    } else if (d.showproject) open("rooms", { type: "project", id: d.showproject });
-    else if (d.goalfor) {
+    } else if (d.showproject) {
+      project = d.showproject;
+      wing = Math.max(0, Math.floor(projects().findIndex((p) => p.id === project) / 3));
+      open("rooms", { type: "project", id: d.showproject });
+    } else if (d.goalfor) {
       project = d.goalfor;
       const a = state().people.find((p) => manager(p.slug));
       if (a) open("team", { type: "conversation", slug: a.slug, kind: "goal" });
     } else if (d.newproject) confirmAction("project");
-    else if (d.compose && view?.slug)
-      open("team", { type: "conversation", slug: view.slug, kind: d.compose });
+    else if (d.compose && view?.slug) compose(view.slug, d.compose);
     else if (d.thread) {
       threads.set(d.thread + "|" + project, "");
       open("team", view);
@@ -738,6 +1020,7 @@ window.makeDesk = function ({
   function view(tab, d, taskCard) {
     if (d?.type === "project") return projectView(d.id, taskCard);
     if (d?.type === "conversation") return conversation(d);
+    if (d?.type === "running") return activity(true);
     if (d?.type === "job") return flow(d.id);
     if (d?.type === "inbox")
       return (
@@ -760,12 +1043,34 @@ window.makeDesk = function ({
         .filter((j) => j.slug === id && j.action === "chat")
         .at(-1);
       if (!enabled() && last) project = last.projectId;
-      return open("team", { type: "conversation", slug: id, kind: "chat" });
+      return compose(id);
     }
     inspect(id);
   }
   return {
+    sizeMessage,
+    newProject: () => confirmAction("project"),
     index,
+    compose,
+    manager,
+    stopButton,
+    jobFor,
+    canStop,
+    showNotice,
+    workspaceLink,
+    reset: () => {
+      cancelAudio();
+      drafts.clear();
+      retries.clear();
+      threads.clear();
+      project = "";
+      wing = 0;
+    },
+    setProject: (id) => {
+      project = id;
+      wing = Math.max(0, Math.floor(projects().findIndex((p) => p.id === project) / 3));
+    },
+    project: () => projectIds.get(chooseProject()),
     headers,
     launch,
     enabled,

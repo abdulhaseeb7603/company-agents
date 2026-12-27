@@ -1480,29 +1480,38 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
     d.info = s;
     d.state = a.state;
     const c = d.display.map.image.getContext("2d");
-    c.fillStyle = "#0b1b35";
+    // Keep the 3D display legible. The full assignment lives in the inspector.
+    c.fillStyle = "#171e34";
     c.fillRect(0, 0, 512, 320);
     c.fillStyle = a.color;
-    c.fillRect(0, 0, 512, 11);
-    c.font = "bold 34px Arial, sans-serif";
-    c.fillText(a.short, 29, 63, 446);
-    c.font = "bold 24px Arial, sans-serif";
-    c.fillStyle = "#e8edff";
-    const words = s.split(/\s+/);
-    let line = "",
-      y = 120;
-    for (const word of words) {
-      if (line && c.measureText(line + " " + word).width > 436) {
-        c.fillText(line, 29, y, 444);
-        line = "";
-        y += 34;
-        if (y > 213) break;
-      }
-      line += (line ? " " : "") + word;
+    c.fillRect(0, 0, 512, 7);
+    write(c, a.short, 30, 62, 32, a.color, 430);
+    const parts = s.split(" · ");
+    const code = parts.length > 1 ? parts[0] : "";
+    let label = parts.slice(parts.length > 2 ? 2 : 1).join(" · ") || parts[1] || s;
+    c.font = "bold 27px Arial, sans-serif";
+    c.fillStyle = "#eef1ff";
+    for (let line = 0; line < 2 && label; line++) {
+      let n = label.length;
+      while (n > 1 && c.measureText(label.slice(0, n) + (n < label.length ? "…" : "")).width > 445) n--;
+      const space = label.lastIndexOf(" ", n);
+      if (n < label.length && space > 0 && line === 0) n = space;
+      c.fillText(label.slice(0, n) + (n < label.length && line === 1 ? "…" : ""), 31, 131 + line * 39, 448);
+      label = label.slice(n).trimStart();
     }
-    c.fillText(line, 29, y, 444);
-    c.fillStyle = a.active ? "#6cf3b6" : "#b0bfda";
-    c.fillText(a.state.toUpperCase(), 29, 285, 436);
+    c.fillStyle = "#303850";
+    c.fillRect(30, 227, 452, 2);
+    c.fillStyle = a.active ? "#6cf3b6" : "#a2acbf";
+    c.beginPath();
+    c.arc(39, 272, 8, 0, 2 * pi);
+    c.fill();
+    c.font = "bold 22px Arial, sans-serif";
+    c.fillText(a.state, 60, 279, 225);
+    if (code) {
+      c.textAlign = "right";
+      c.fillText(code, 480, 279, 165);
+      c.textAlign = "left";
+    }
     d.display.map.needsUpdate = true;
   }
   function update(people, current, projects = []) {
@@ -1888,6 +1897,7 @@ window.makeStudio = function (container, onInspect, onMode, onAim, onRoom = () =
       keys.add(e.code);
     }
     if (walking && e.code === "KeyE" && focus && !e.repeat) {
+      e.preventDefault();
       pointed = lastTime;
       onInspect(focus);
     }

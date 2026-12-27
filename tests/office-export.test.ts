@@ -32,9 +32,11 @@ const sources = [...scriptsBeforeReport, ...scriptsAfterReport];
 // Extract the payload as plain JSON. No generated or untrusted script is executed.
 function embedded(html: string) {
   const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
-  expect(scripts.map((s) => s[1].trim())).toEqual(Array(sources.length + 2).fill(""));
+  expect(scripts.map((s) => s[1].trim())).toEqual(Array(sources.length + 3).fill(""));
   const [three, ...assets] = scripts.map((s) => s[2]);
-  const [payload] = assets.splice(scriptsBeforeReport.length, 1);
+  const [payload, practice] = assets.splice(scriptsBeforeReport.length, 2);
+  expect(practice).toContain("officePractice");
+  expect(() => new Script(practice)).not.toThrow();
   const assignment = "window.OFFICE_RUN=";
   expect(payload.startsWith(assignment)).toBe(true);
   expect(payload).not.toContain("<");

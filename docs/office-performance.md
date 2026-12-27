@@ -30,7 +30,7 @@ Open Help with **?** and enable **Show frame meter**. Move or start **Walk → W
 | Native | Keeps the full character geometry and caps the device pixel ratio at 1.8. Useful for inspecting small details. |
 | Eco | Uses a smaller pixel budget and allows more resolution reduction for integrated graphics and battery use. |
 
-Static surfaces share draw calls. Walls and camera bounds hide work outside the view. The controls, reports, animated hands, visits, conversations and approvals remain available across all three modes in a live founder session. A saved HTML export only replays recorded data.
+Static surfaces share draw calls. Walls and camera bounds hide work outside the view. The controls, reports, animated hands, visits, conversations and approvals remain available across all three modes in a live founder session. Staffed exports provide local planning and a separate saved replay. AI work requires a live session.
 
 ## Measurements
 
@@ -65,7 +65,11 @@ node scripts/office-benchmark.mjs 300 12
 node scripts/office-benchmark.mjs 500 12
 python scripts/bench-office-ui.py --base 3cfcda0 --agents 500
 python scripts/smoke-office-webgl.py
+python scripts/smoke-office-actions.py
+python scripts/smoke-office-actions.py --swiftshader --mobile
 python scripts/bench-office-render.py /private/office.html --count 15
 ```
 
 The queue benchmark also accepts the path to another compiled dist directory as its third argument. Store real company exports outside the repository.
+
+The action smoke test uses the real HTTP server and SQLite queue with an isolated in-memory board and scripted replies. The Docker stack smoke test uses Paperclip, PostgreSQL and ZeroClaw with a local inference fixture. It interrupts an active request and reassigns the same desk.

@@ -80,6 +80,18 @@ export class PaperclipClient {
     return this.request<unknown>("/api/issues/" + encodeURIComponent(id));
   }
 
+  // The issue status transition asks Paperclip to stop its bound heartbeat.
+  // Verify that no runs remain instead of assuming a PATCH killed a process.
+  async cancelOfficeIssue(id: string) {
+    return this.request<unknown>("/api/issues/" + encodeURIComponent(id), {
+      method: "PATCH", body: JSON.stringify({ status: "cancelled" }),
+    });
+  }
+
+  async officeLiveRuns(id: string) {
+    return this.request<unknown[]>("/api/issues/" + encodeURIComponent(id) + "/live-runs");
+  }
+
   async officeIssues(company: string, search?: { agent: string; marker: string }) {
     const query = new URLSearchParams({ includeRoutineExecutions: "true" });
     if (search) {

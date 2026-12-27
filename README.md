@@ -25,7 +25,9 @@ Use the [updated CLI and worker](docs/office.md#install-or-update). In an initia
 company-agents office --control
 ```
 
-**Open the private URL printed in the terminal.** Choose **Walk**, move with WASD, drag to look around and press **E** at a desk. Choose **Talk** for questions, **Assign** for a deliverable or **Goal** at the manager’s desk. The manager delegates to direct reports and prepares a summary. Open **Activity** to review the work, request revisions or approve a specific report. **Rooms** opens the department and project directory.
+**Open the private URL printed in the terminal.** In Overview choose an agent, then **Talk**, **Assign** or **Delegate**. In Walk use WASD, drag to look and press **E** at a desk. Use **Activity** to stop a job, edit and retry, review reports, or request changes. **Stop team** also interrupts unfinished assignments from a manager goal.
+
+The header shows which office you opened. **Live** uses your configured model. A staffed HTML export opens in **Local demo**, with saved report search and offline planning. Use its mode menu to replay the original run. [Quick start and interruption behavior](docs/office.md#start-here)
 
 Omit `--control` for read-only access. `--test` changes only the sales database. Both views use the real Paperclip board. Approvals do not authorize email, payments or publication. [Setup, keyboard controls, data and privacy](docs/office.md)
 

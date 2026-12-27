@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildConfig } from "../src/generators/agent-workspace.js";
-import { usageAccounting } from "../docker/worker.mjs";
+import { ownsTurn, usageAccounting } from "../docker/worker.mjs";
 
 const usage = { model: "qwen3:8b", cost_usd: 0, pricing_available: false };
 const config = buildConfig(
@@ -147,4 +147,15 @@ describe("Local process receipt", () => {
       ),
     ).toBe(receipt);
   });
+});
+
+it("rejects late worker updates after cancellation, completion, transfer or checkout replacement", () => {
+  const issue = { id: "t", companyId: "org", projectId: "p", assigneeAgentId: "a" };
+  const current = { ...issue, status: "in_progress", checkoutRunId: "r", executionRunId: "r" };
+  expect(ownsTurn(issue, current, "a", "r")).toBe(true);
+  for (const patch of [
+    { status: "cancelled" }, { status: "done" }, { status: "blocked" }, { id: "other" },
+    { assigneeAgentId: "b" }, { projectId: "other" }, { companyId: "other" },
+    { checkoutRunId: "other" }, { executionRunId: "other" },
+  ]) expect(ownsTurn(issue, { ...current, ...patch }, "a", "r")).toBe(false);
 });

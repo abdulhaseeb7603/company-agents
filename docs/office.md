@@ -4,6 +4,17 @@ Run the 3D interface from the directory that holds your company's `.company-agen
 
 For hosted inference, see [DeepSeek V4.1 Flash](deepseek.md). For a larger roster, see [performance and scaling](office-performance.md).
 
+## Start here
+
+Select the agent portrait in the **Overview** action bar to change recipients. Pick **Talk** for a conversation, **Assign** for a single deliverable, or **Delegate** on a manager to split up a goal. The project selector sets the context. Press **Enter** to submit, **Shift + Enter** for a new line, or use the microphone for supported on-device dictation.
+
+| Header | Available actions |
+| --- | --- |
+| Live | Chat with the configured model, queue work, stop an assignment, and review results on your private board. |
+| Local demo | Search saved reports and generate local checklists. Try assigning, interrupting, delegating or approving local work without credentials or provider calls. |
+| Replay | Browse the original saved timeline. Select Replay in the header to return to the local workspace. |
+| Read only | Inspect a connected board. To issue commands open the full private founder URL. |
+
 ## Install or update
 
 1. Check out the branch with the office on a machine running Node 24 and pnpm 11.25.0. From the source checkout, install the updated CLI.
@@ -25,7 +36,7 @@ For hosted inference, see [DeepSeek V4.1 Flash](deepseek.md). For a larger roste
    docker compose up -d --build --wait paperclip
    ```
 
-   PowerShell users can use `Copy-Item C:\path\to\company-agents\docker\worker.mjs .\docker\worker.mjs` and repeat for the other two files. Rebuilding loads the project-specific prompts and keeps private chat out of the shared scheduled reports. The board data stays in the existing volume.
+   PowerShell users can use `Copy-Item C:\path\to\company-agents\docker\worker.mjs .\docker\worker.mjs` and repeat for the other two files. Rebuilding loads the project-specific prompts and keeps private chat out of the shared scheduled reports. The board data stays in the existing volume. Update the worker before using Stop so a late reply cannot reopen a cancelled issue.
 
 4. Start the server in the private directory.
 
@@ -51,6 +62,7 @@ An upgrade does not clear existing holds. Review any outstanding unpriced usage 
 | --- | --- |
 | Overview | Drag to orbit. Scroll to zoom. Select a desk for reports or choose Visit desk. |
 | Walk | Move with WASD or the touch pad. Hold Shift to move faster. Drag to look around. Arrow keys move and turn. |
+| / | Message the current agent. |
 | E or the prompt | Inspect the targeted project board or open the agent conversation. |
 | R or Rooms | Open the directory, visit a department or project, or create a project. Five agent desks fit on a floor. Each wing has up to three project rooms. Choosing a project in another wing loads it. |
 | T or Team | Open the roster. Use the floor controls for additional desks. |
@@ -61,7 +73,7 @@ An upgrade does not clear existing holds. Review any outstanding unpriced usage 
 
 Project rooms are task boards, and agents keep their department desks. Each project is a Paperclip project, not a separate security boundary. A saved replay can show a recorded conversation and founder decisions but cannot submit requests. WebGL enables walking. The directory and inspection controls work without it.
 
-At a desk select a project and choose **Talk**. The agent uses the latest six completed turns in that thread plus a bounded selection of that agent's recent work on the project. **New chat** starts a fresh thread. The **Dictate** button requests on-device English speech recognition only where the browser and language pack support it. Check the transcript before pressing Send. **Listen** requires an installed local English voice. Keyboard input always works.
+At a desk select a project and choose **Talk**. The agent uses the latest six completed turns in that thread plus a bounded selection of that agent's recent work on the project. **New chat** starts a fresh thread. The microphone button requests on-device English speech recognition only where the browser and language pack support it. Check the transcript before pressing Send. **Listen** requires an installed local English voice. Keyboard input always works.
 
 Conversations are private board issues visible to board members. They may be sent to the configured inference provider. Keep passwords, account information and sensitive buyer data out of prompts. A response can take a full model run. There is no always-on microphone.
 
@@ -75,12 +87,24 @@ The [characters and hands](office-cast.md) run entirely in the browser. Walking,
 
 ## Delegate and review a goal
 
-1. Select **Rooms**, create or enter a project and open the manager desk. Choose **Goal**. For a first test, try “Ask Research for one interview question and Product for a five-order experiment to check whether emailed artwork causes costly rework. No contact or spending.”
+1. Select **Rooms**, create or enter a project and open the manager desk. Choose **Delegate**. For a first test, try “Ask Research for one interview question and Product for a five-order experiment to check whether emailed artwork causes costly rework. No contact or spending.”
 2. Select **Delegate goal**. The manager produces a plan. A plan considers up to 24 configured direct reports and selects up to three specialists. If a small model returns a malformed plan, the office can fill missing assignments using team roles. The activity detail labels this fallback.
 3. Open **Activity** and select the plan to inspect each assignment. After the specialists finish or report a blocker, the manager receives their reports and produces a summary. For one deliverable, choose **Assign** at a specialist desk instead.
-4. Read the task's work log. Choose **Approve report** to accept that exact version or **Request changes** to open a new assignment with your feedback. The server checks for changed reports before recording your decision. The original task remains on the board. Paperclip's done status and your acceptance are separate. The local ledger records approvals. Decisions do not send mail, transfer money, publish content or run recommendations.
+4. Read the task's work log. Choose **Approve** to accept that exact version or **Request changes** to open a new assignment with your feedback. The server checks for changed reports before recording your decision. The original task remains on the board. Paperclip's done status and your acceptance are separate. The local ledger records approvals. Decisions do not send mail, transfer money, publish content or run recommendations.
 
 The office runs one job at a time by default. Set `COMPANY_AGENTS_CONCURRENCY` from 1 to 12 to dispatch independent desks in parallel. Each desk still processes one assignment at a time. A goal can use several inference calls, including the manager's summary. Worker prompts are analysis-only. No new messaging, shell, payment or browsing tools are installed. A model can still produce unsupported claims. Review the evidence before acting.
+
+## Stop or redirect work
+
+Open **Activity** or the active count in the header. Choose **Stop** on an individual office job. For a manager goal, **Stop team** asks for confirmation and includes unfinished children. Stopping an individual delegate leaves other specialists working and suppresses the automatic summary. Finished reports remain available. A stopped assignment offers **Edit & retry**. This opens the original instructions for editing. You decide when to submit a new request.
+
+The local queue drops unstarted work immediately. For dispatched work the server checks the company, project, assignee and request marker, requests cancellation and verifies that the board has no live runs for the issue. **Stopping** means confirmation is pending. Check any uncertain response on the board before retrying. A task that finished first can still have a result. Already incurred provider charges and completed actions cannot be undone. **Stop tour** ends the camera tour only.
+
+## Using an exported office
+
+Staffed HTML exports with projects open in **Local demo**. Try asking the manager about recent reports, or select a specialist, click **Assign**, type a brief and stop it. The demo looks up saved facts and uses role-specific checklist templates with short simulated scheduling delays. It cannot research new facts, contact prospects or call the model. Local decisions apply only to newly generated work. Select **Copy brief** to carry instructions over manually to a live office.
+
+Select the mode badge to replay the original run, clear local changes or see connection instructions. Local edits use browser storage associated with the file when permitted. If storage is unavailable, closing or refreshing the tab loses changes. Keep this file and browser profile private. Local changes never sync automatically to the live board.
 
 ## Persistence and exports
 

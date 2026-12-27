@@ -23,6 +23,7 @@ const message = z
 const post = { requestId: z.uuid(), slug: key, projectId: key, text: message };
 const review = { requestId: z.uuid(), taskId: key, version: key };
 const command = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("cancel"), requestId: z.uuid(), jobId: z.uuid() }),
   z.strictObject({ ...post, action: z.literal("chat"), thread: z.uuid().optional() }),
   z.strictObject({ ...post, action: z.literal("assign") }),
   z.strictObject({ ...post, action: z.literal("goal") }),
@@ -54,7 +55,8 @@ type Job = {
   text: string;
   at: string;
   action: "chat" | "assign" | "goal" | "delegate" | "summary" | "revise";
-  status: "queued" | "dispatching" | "running" | "done" | "blocked";
+  status: "queued" | "dispatching" | "running" | "done" | "blocked" | "cancelling" | "cancelled";
+  stopRequested?: boolean;
   taskId?: string;
   thread?: string;
   parent?: string;
@@ -85,6 +87,7 @@ type Ledger = ControlState & {
   lease?: { id: string; since: number; incompleteSince?: number };
   leases?: Record<string, { since: number; incompleteSince?: number }>;
   busy?: Record<string, number>;
+  stops?: Record<string, { requestId: string; since: number; sent?: boolean }>;
 };
 const settings = z.object({
   state: z.object({ companyId: key, agentMap: z.record(key, key) }),
@@ -136,7 +139,10 @@ function prompt(job: Job, data: Ledger, index: Directory, view: OfficeView) {
   const recent = view.tasks
     .filter(
       (t) =>
-        t.projectId === job.projectId && t.slug === job.slug && !t.description.startsWith("[Office chat "),
+        t.projectId === job.projectId &&
+        t.slug === job.slug &&
+        !["cancelled", "canceled"].includes(t.status) &&
+        !t.description.startsWith("[Office chat "),
     )
     .slice(0, 3)
     .map((t) => ({
@@ -284,10 +290,52 @@ function delegate(plan: Job, data: Ledger, index: Directory) {
     });
 }
 
+// Stop only jobs started through this company's founder controls. Never accept
+// a board issue, heartbeat ID or agent ID from the browser as a stop target.
+function requestStop(data: Ledger, id: string, requestId: string) {
+  const target = data.jobs.find((j) => j.id === id);
+  if (!target) reject("This assignment is not in the current office.");
+  const group =
+    target.action === "goal"
+      ? data.jobs.filter(
+          (j) => j === target || (j.parent === id && ["delegate", "summary"].includes(j.action)),
+        )
+      : [target];
+  const open = group.filter((j) => ["queued", "dispatching", "running", "cancelling"].includes(j.status));
+  if (!open.length && !target.stopRequested) reject("This assignment already ended.");
+  target.stopRequested = true;
+  for (const job of open) {
+    if (job.status === "cancelling" && !job.error) continue;
+    job.stopRequested = true;
+    if (job.status === "queued") {
+      job.status = "cancelled";
+      if (data.busy) delete data.busy[job.id];
+    } else {
+      // Even an in-flight create with no receipt may already be on the board.
+      // Retain the desk's lease until we know the outcome.
+      job.status = "cancelling";
+      delete job.error;
+      (data.stops ??= {})[job.id] = { requestId, since: Date.now() };
+    }
+  }
+}
+
+const stopIssue = z.object({
+  id: key,
+  companyId: key,
+  projectId: key,
+  assigneeAgentId: key,
+  description: z.string(),
+  status: key,
+});
+const pendingStop = "Stop not confirmed. Check the board or retry.";
+const invalidStop = "The assignment changed. No stop was sent. Check Paperclip.";
+
 function summarize(data: Ledger, job: Job) {
   if (job.action !== "delegate") return;
   const plan = data.jobs.find((j) => j.id === job.parent)!;
   const siblings = data.jobs.filter((j) => j.parent === plan.id);
+  if (plan.stopRequested || siblings.some((j) => j.stopRequested)) return;
   if (siblings.every((j) => j.action === "delegate" && ["done", "blocked"].includes(j.status))) {
     queue(data, {
       action: "summary",
@@ -392,6 +440,7 @@ export function officeActions(
     if (!parsed.success) reject("Check the command fields. Text must be 1 to 3000 characters.");
     const cmd = parsed.data;
     if (
+      "text" in cmd &&
       cmd.text &&
       (approvalCode.test(cmd.text) ||
         /#control=|\bBearer +|--approve[= ]|\b(?:password|api[_-]?key|access[_-]?token)[:=]/i.test(cmd.text))
@@ -408,6 +457,17 @@ export function officeActions(
     };
     const receipt = transact(company, duplicate, false);
     if (receipt) return { id: receipt };
+    if (cmd.action === "cancel") {
+      // This must also work when the board is offline. Reject stale receipts
+      // under the same transaction that suppresses all further delegation.
+      return transact(company, (data) => {
+        if (!duplicate(data)) {
+          requestStop(data, cmd.jobId, cmd.requestId);
+          data.requests[cmd.requestId] = { digest, id: cmd.jobId };
+        }
+        return { id: cmd.jobId };
+      });
+    }
     // Only the exact report under review requires an uncached thread.
     const view = "taskId" in cmd ? await read(true, cmd.taskId) : await read();
     const index = directory(config, view);
@@ -482,6 +542,105 @@ export function officeActions(
 
   let session: Awaited<ReturnType<typeof ownerClient>> | undefined;
   let ticking: Promise<void> | undefined;
+  async function boardClient() {
+    return getClient ? await getClient() : (session ??= await ownerClient(dir));
+  }
+
+  async function verifyStop(config: Context, job: Job, requestId: string) {
+    const { companyId: company, agentMap } = config.state;
+    const agent = agentMap[job.slug];
+    const marker = "[Office " + job.action + " " + job.id + "]\n";
+    // Multiple processes may reconcile a stop. Each user request is allowed
+    // one PATCH, persisted before network I/O. Lost replies trigger reads only.
+    function update(fn: (active: Job, stop: NonNullable<Ledger["stops"]>[string]) => void) {
+      return transact(company, (data) => {
+        const active = data.jobs.find((j) => j.id === job.id);
+        const stop = data.stops?.[job.id];
+        if (!active || active.status !== "cancelling" || !stop || stop.requestId !== requestId) return;
+        fn(active, stop);
+        if (active.status !== "cancelling") {
+          if (data.stops) delete data.stops[active.id];
+          if (data.leases) delete data.leases[active.id];
+          if (data.lease?.id === active.id) delete data.lease;
+        }
+      });
+    }
+    function uncertain() {
+      update((active, stop) => {
+        if (Date.now() - stop.since >= 60000) block(active, pendingStop);
+        else active.error = pendingStop;
+      });
+    }
+    function matches(row: z.infer<typeof stopIssue>) {
+      return (
+        row.companyId === company &&
+        row.projectId === job.projectId &&
+        row.assigneeAgentId === agent &&
+        row.description.startsWith(marker)
+      );
+    }
+    try {
+      if (!agent) return update((active) => block(active, invalidStop));
+      const client = await boardClient();
+      let id = job.taskId;
+      if (!id) {
+        // Recover an accepted create when its response never arrived. Do not
+        // trust a partial search hit or guess between duplicate markers.
+        const hits = (await client.officeIssues(company, { agent, marker: job.id }))
+          .map((row) => stopIssue.safeParse(row).data)
+          .filter((row) => row && matches(row));
+        if (hits.length !== 1) return uncertain();
+        id = hits[0]!.id;
+      }
+      const readIssue = async () => {
+        const row = stopIssue.safeParse(await client.officeIssue(id)).data;
+        return row && row.id === id && matches(row) ? row : undefined;
+      };
+      let issue = await readIssue();
+      if (!issue) return update((active) => block(active, invalidStop));
+      if (["in_progress", "todo", "running"].includes(issue.status)) {
+        let claimed = false;
+        update((active, stop) => {
+          if (stop.sent || (active.taskId && active.taskId !== id)) return;
+          active.taskId = id;
+          stop.sent = claimed = true;
+        });
+        if (!claimed) return uncertain();
+        await client.cancelOfficeIssue(id).catch(() => {
+          /* read back even if the response was lost */
+        });
+        issue = await readIssue();
+        if (!issue) return uncertain();
+      }
+      if (issue.status === "cancelled" || issue.status === "canceled") {
+        const runs = await client.officeLiveRuns(id);
+        if (!Array.isArray(runs) || runs.length) return uncertain();
+        return update((active) => {
+          active.taskId = id;
+          active.status = "cancelled";
+          delete active.error;
+        });
+      }
+      if (issue.status === "done") {
+        // Completion won the race. Preserve the actual result, but never
+        // start new work from a goal or delegate the founder stopped.
+        const comments = await client.comments(id, 20);
+        const result = comments.find((c) => c.authorAgentId === agent || c.authorAgentId === undefined)?.body;
+        return update((active) => {
+          active.taskId = id;
+          active.status = "done";
+          if (result) active.result = result.slice(0, 12000);
+          active.error = "Finished before the stop was confirmed.";
+        });
+      }
+      if (["failed", "error", "blocked"].includes(issue.status))
+        return update((active) => block(active, "Work was already blocked on the board."));
+      return uncertain();
+    } catch {
+      session = undefined;
+      uncertain();
+    }
+  }
   async function advance() {
     const config = context();
     const company = config.state.companyId;
@@ -490,9 +649,14 @@ export function officeActions(
       (data) => ({
         active: data.jobs.filter((j) => j.status === "running" || j.status === "dispatching"),
         queued: data.jobs.some((j) => j.status === "queued"),
+        stops: data.jobs
+          .filter((j) => j.status === "cancelling")
+          .map((job) => ({ job, request: data.stops![job.id].requestId })),
       }),
       false,
     );
+    if (pending.stops.length)
+      await Promise.all(pending.stops.map(({ job, request }) => verifyStop(config, job, request)));
     if (!pending.queued && !pending.active.length) return;
     const view = await read(false, undefined, { company, agentMap: config.state.agentMap, ...pending });
     if (!view.board) return;
@@ -513,6 +677,11 @@ export function officeActions(
       let activeCount = 0;
       // Reconcile every durable lease, even if the limit was reduced at restart.
       for (const active of data.jobs) {
+        if (active.status === "cancelling") {
+          reserved.add(active.slug);
+          activeCount++;
+          continue;
+        }
         if (active.status !== "running" && active.status !== "dispatching") continue;
         const task = active.taskId
           ? index.tasks.get(active.taskId)
@@ -627,14 +796,35 @@ export function officeActions(
     };
     let client: PaperclipClient;
     try {
-      client = getClient ? await getClient() : (session ??= await ownerClient(dir));
+      client = await boardClient();
     } catch {
       session = undefined;
       return;
     }
+    // A founder can stop a batch while authentication is pending. No issue
+    // has been posted by this controller yet, so these stops are definitive.
+    const dispatching = transact(
+      company,
+      (data) => new Set(data.jobs.filter((j) => j.status === "dispatching").map((j) => j.id)),
+      false,
+    );
+    const skipped = work.filter(({ job }) => !dispatching.has(job.id));
+    if (skipped.length)
+      transact(company, (data) => {
+        for (const { job } of skipped) {
+          const active = data.jobs.find((j) => j.id === job.id);
+          if (active?.status === "cancelling" && !active.taskId) {
+            active.status = "cancelled";
+            delete active.error;
+            if (data.stops) delete data.stops[active.id];
+            if (data.leases) delete data.leases[active.id];
+          }
+        }
+      });
     const receipts = new Map<string, string>();
     await Promise.all(
       work.map(async ({ job, agentId, body }) => {
+        if (!dispatching.has(job.id)) return;
         try {
           const issue = await client.createIssue(company, {
             title: (labels[job.action] + " · " + job.text.replace(/\s+/g, " ").slice(0, 100)).replaceAll(
@@ -660,6 +850,7 @@ export function officeActions(
       transact(company, (data) => {
         for (const job of data.jobs) {
           const taskId = receipts.get(job.id);
+          if (taskId && job.status === "cancelling") job.taskId = taskId;
           if (taskId && job.status === "dispatching") {
             job.taskId = taskId;
             job.status = "running";
