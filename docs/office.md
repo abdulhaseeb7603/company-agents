@@ -14,14 +14,16 @@ Run the 3D interface from the directory that holds your company's `.company-agen
    ```
 
 2. **New company** — Follow [Start a private deployment](runtime.md#start-a-private-deployment) from a new private directory. Select the Venture template for the five tested roles. The full office requires the Paperclip deployment, an available model, and registered agents.
-3. **Existing company** — The installer copied the original worker into your project. Stop assigning work, wait for running jobs and back up your company, including any custom changes to `docker/worker.mjs`. Compare the new [worker file](../docker/worker.mjs) with your project's copy. From the private company directory, use the following commands for an unmodified worker, replacing the source path. Merge custom worker changes first.
+3. **Existing company** — The installer copied the original worker into your project. Stop assigning work, wait for running jobs and back up your company, including any custom changes to `docker/worker.mjs`. Compare the new [worker](../docker/worker.mjs), [process adapter](../docker/process-adapter.mjs) and [Dockerfile](../docker/Dockerfile.paperclip) with your project files. From the private company directory, use the following commands for an unmodified worker, replacing the source path. Merge custom worker changes first.
 
    ```sh
    cp /absolute/path/to/company-agents/docker/worker.mjs ./docker/worker.mjs
+   cp /absolute/path/to/company-agents/docker/process-adapter.mjs ./docker/process-adapter.mjs
+   cp /absolute/path/to/company-agents/docker/Dockerfile.paperclip ./docker/Dockerfile.paperclip
    docker compose up -d --build --wait paperclip
    ```
 
-   PowerShell users can use `Copy-Item C:\path\to\company-agents\docker\worker.mjs .\docker\worker.mjs` for the copy. Rebuilding loads the project-specific prompts and keeps private chat out of the shared scheduled reports. The board data stays in the existing volume.
+   PowerShell users can use `Copy-Item C:\path\to\company-agents\docker\worker.mjs .\docker\worker.mjs` and repeat for the other two files. Rebuilding loads the project-specific prompts and keeps private chat out of the shared scheduled reports. The board data stays in the existing volume.
 
 4. Start the server in the private directory.
 
@@ -32,6 +34,14 @@ Run the 3D interface from the directory that holds your company's `.company-agen
    Open the entire private URL printed in that terminal. The fragment authorizes this tab and is removed from the address bar. Treat the printed URL as a secret. A new process issues a new key. Use `--port 3210` if the default port is busy.
 
 **Read-only view** — Omit `--control` and open [the local office](http://127.0.0.1:3200/). A CRM by itself can display records but has no staffed desks. `--test` selects the test CRM only. It still uses the actual board, ledger and model. For a completely isolated run, use a separate company and deployment.
+
+### If a desk pauses after the first reply
+
+Check **Budgets** and the agent status in Paperclip. An unknown inference price can trigger a budget hold even when the displayed spend is zero. The updated worker checks the installed Ollama model through the local [model metadata endpoint](https://docs.ollama.com/api/show). For an unpriced, zero-charge call using the generated loopback profile and confirmed local GGUF weights, it estimates the provider fee at zero while preserving the token counts. Hardware and power costs are excluded. Remote, cloud-tagged and unverified models retain their original accounting.
+
+The image wraps Paperclip’s process adapter. The local Node process has no separate provider charge. The wrapper records that overhead separately only when this worker successfully reports its model usage or confirms it had no assignment. The underlying model charges and original budget policies remain in place.
+
+An upgrade does not clear existing holds. Review any outstanding unpriced usage and the responsible provider before resolving a hold in Paperclip. After restoring the desk, inspect the blocked job in **Activity** before resubmitting it. The office never changes a spending limit or resumes an agent on its own.
 
 ## Walk up and talk
 

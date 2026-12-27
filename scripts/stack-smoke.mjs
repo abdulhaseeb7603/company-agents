@@ -37,6 +37,11 @@ let reviewedBoth = false;
 const server = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
+  if (req.url === "/api/show") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ details: { format: "gguf" }, model_info: { "general.architecture": "qwen3" } }));
+    return;
+  }
   const plan = { research: "Compare pilot risks", product: "Define a pilot test" };
   let content = marker;
   if (body.includes("Delegate this goal")) content = JSON.stringify(plan);
@@ -148,6 +153,11 @@ try {
     version: report.version,
   });
   assert.equal((await controls.snapshot()).approvals.at(-1)?.decision, "approved");
+  const budget = await client.request("/api/companies/" + initial.companyId + "/budgets/overview");
+  const policies = budget.policies.filter((p) => Object.values(initial.agentMap).includes(p.scopeId));
+  assert.equal(policies.length, 5);
+  assert.ok(policies.every((p) => p.unpricedUsagePolicy === "block" && p.hardStopEnabled && !p.unpricedEventCount),
+    "Local fixture must leave budget guards on and record no unpriced events");
   console.log(
     "Fresh install, repeat init, five schedules, Rust jobs, delegation and founder approval passed.",
   );

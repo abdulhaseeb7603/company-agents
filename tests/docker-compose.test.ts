@@ -27,7 +27,7 @@ describe("Docker runtime", () => {
     expect(dockerfile).toContain("zeroclaw-labs/zeroclaw/releases/download/v0.9.1");
     expect(dockerfile).toContain("sha256sum -c");
     expect(dockerfile).toContain("USER node");
-    for(const name of ["worker.mjs", "paperclip-entrypoint.sh", "company-analyze"]) {
+    for(const name of ["worker.mjs", "process-adapter.mjs", "paperclip-entrypoint.sh", "company-analyze"]) {
       expect(fs.existsSync("docker/" + name)).toBe(true);
       expect(dockerfile).toContain(name);
     }

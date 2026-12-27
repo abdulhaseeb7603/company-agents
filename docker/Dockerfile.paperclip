@@ -14,6 +14,9 @@ RUN npm install --omit=dev --ignore-scripts --no-audit --no-fund paperclipai@202
     npm cache clean --force && mkdir -p /paperclip && chown node:node /paperclip
 ENV PATH="/opt/company/node_modules/.bin:${PATH}"
 COPY worker.mjs ./
+# Retain the pinned implementation. Only the adapter's outer receipt changes.
+RUN mv node_modules/@paperclipai/server/dist/adapters/process/execute.js node_modules/@paperclipai/server/dist/adapters/process/execute-upstream.js
+COPY process-adapter.mjs ./node_modules/@paperclipai/server/dist/adapters/process/execute.js
 COPY --chmod=755 paperclip-entrypoint.sh company-analyze /usr/local/bin/
 ARG LOCAL_UID=1000
 RUN usermod --non-unique -u "$LOCAL_UID" node && chown node:node /paperclip

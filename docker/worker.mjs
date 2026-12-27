@@ -4,6 +4,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 
@@ -14,6 +15,34 @@ const valid = value => /^[a-z0-9][a-z0-9-]*$/.test(value ?? "");
 async function optional(file) {
   try { return await readFile(file, "utf8"); }
   catch (e) { if (e.code !== "ENOENT") throw e; return ""; }
+}
+
+// A loopback URL alone does not prove local inference. Ollama can proxy
+// remote models, too. Only count the provider fee as zero for the generated
+// local profile with installed weights, no cloud reference and no charge.
+// Never edit any board budget or silently resume a paused agent.
+export async function usageAccounting(config, key, usage, request = fetch) {
+  const unknown = { costStatus: "unpriced" };
+  if (usage.pricing_available) return { costStatus: "estimated" };
+  if (key || usage.cost_usd !== 0 || !/^[\w./:+-]+$/.test(usage.model) || /cloud/i.test(usage.model)) return unknown;
+  const local = '[providers.models.ollama.company]\nmodel = ' + JSON.stringify(usage.model)
+    + '\nuri = "http://127.0.0.1:11434"';
+  if (!config.includes('\nmodel_provider = "ollama.company"\n') ||
+      !config.trimEnd().endsWith('\n' + local) ||
+      config.split("[providers.models.").length !== 2) return unknown;
+  try {
+    const response = await request("http://127.0.0.1:11434/api/show", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: usage.model }), signal: AbortSignal.timeout(3500), redirect: "error",
+    });
+    if (!response.ok) return unknown;
+    const info = await response.json();
+    if (info.remote_host || info.remote_model || info.error || info.details?.format !== "gguf" ||
+        !info.model_info?.["general.architecture"]) return unknown;
+    return { costStatus: "estimated", billingType: "fixed" };
+  } catch {
+    return unknown;
+  }
 }
 
 async function analyze(slug, input, issueId) {
@@ -39,6 +68,7 @@ async function analyze(slug, input, issueId) {
       // The process adapter does not infer model spend from stdout. Report
       // every measured call and explicitly mark unpriced tokens as such.
       const costs = await optional(join(dir, "data/state/costs.jsonl"));
+      let receipts = 0;
       for (const line of costs.split("\n").filter(Boolean)) {
         const { id, usage } = JSON.parse(line);
         await api("/companies/" + env.PAPERCLIP_COMPANY_ID + "/cost-events", "POST", {
@@ -47,10 +77,12 @@ async function analyze(slug, input, issueId) {
           provider: config.match(/providers\.models\.([a-z]+)\.company/)?.[1] || "zeroclaw",
           model: usage.model, issueId, occurredAt: new Date(usage.timestamp).toISOString(),
           inputTokens: usage.input_tokens, outputTokens: usage.output_tokens,
-          costStatus: usage.pricing_available ? "estimated" : "unpriced",
+          ...await usageAccounting(config, key, usage),
           costCents: (100 * usage.cost_usd).toFixed(6),
         });
+        receipts++;
       }
+      if (receipts) console.log("company-worker:accounted " + env.PAPERCLIP_RUN_ID);
     }
     return stdout.trim();
   } finally {
@@ -79,7 +111,10 @@ async function work(slug, team) {
   const id = env.PAPERCLIP_AGENT_ID;
   const tasks = await api("/companies/" + env.PAPERCLIP_COMPANY_ID + "/issues?assigneeAgentId=" + id + "&status=todo,in_progress");
   const issue = tasks.find(t => t.assigneeAgentId === id && ["todo", "in_progress"].includes(t.status));
-  if (!issue) return;
+  if (!issue) {
+    console.log("company-worker:idle " + env.PAPERCLIP_RUN_ID);
+    return;
+  }
   const path = "/issues/" + issue.id;
   await api(path + "/checkout", "POST", { agentId: id, expectedStatuses: ["todo", "in_progress"] });
   try {
@@ -109,14 +144,14 @@ async function work(slug, team) {
     if (!office) await writeFile(join(reports, slug + ".txt"), new Date().toISOString() + "\n" + result, { mode: 0o600 });
     // Avoid accidental @mention loops from model-generated issue comments.
     await api(path, "PATCH", { status: "done", comment: result.replaceAll("@", "＠").slice(0, 12000) });
-    console.log(slug + " completed " + issue.id);
+    // Keep the cost receipt as the final line on a successful run.
   } catch (error) {
     await api(path, "PATCH", { status: "blocked", comment: "Review failed. Check the runtime logs and model, then retry." }).catch(() => {});
     throw error;
   }
 }
 
-try {
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) try {
   if (process.argv[2] === "--analyze") {
     let input = "";
     process.stdin.setEncoding("utf8");
