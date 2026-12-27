@@ -1,0 +1,101 @@
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Script } from "node:vm";
+import { afterEach, expect, it, vi } from "vitest";
+import { Store } from "../src/business/store.js";
+import { packageRoot } from "../src/generators/agent-workspace.js";
+import { officeHTML, runOffice } from "../src/office-export.js";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+// Extract the payload as plain JSON. No generated or untrusted script is executed.
+function embedded(html: string) {
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
+  expect(scripts.map((s) => s[1].trim())).toEqual(["", "", "", ""]);
+  const [three, scene, payload, app] = scripts.map((s) => s[2]);
+  const assignment = "window.OFFICE_RUN=";
+  expect(payload.startsWith(assignment)).toBe(true);
+  expect(payload).not.toContain("<");
+  expect(() => new Script(payload)).not.toThrow();
+  return { three, scene, app, report: JSON.parse(payload.slice(assignment.length)) };
+}
+
+it("preserves agent reports and mail verbatim without closing the inline data script", async () => {
+  const text = [
+    '</ScRiPt><script src="https://invalid.example/escape.js"></script>',
+    '<!--<script>--></script ><img src=x onerror="alert(1)">',
+    "\" & $& $1 $$ $\x60 $' \u2028 \u2029 \\u003c ✓",
+  ].join("\n");
+  const report = { tasks: [{ comments: [{ body: text }] }], drafts: [{ subject: text, body: text }] };
+  const html = await officeHTML(report);
+  expect(html.includes("<img src=x")).toBe(false);
+  expect(embedded(html).report).toEqual(report);
+});
+
+it("exports a private, standalone copy with bundled scripts, license, styles and only the chosen CRM", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "office-export-"));
+  const file = join(dir, "office.html");
+  const network = vi.fn(() => {
+    throw Error("unexpected network access");
+  });
+  try {
+    vi.spyOn(process, "cwd").mockReturnValue(dir);
+    vi.stubGlobal("fetch", network);
+    const root = join(dir, ".company-agents");
+    for (const mode of ["test", "live"] as const) {
+      const store = new Store(mode === "test" ? join(root, "test") : root, mode);
+      try {
+        store.state.review = { at: new Date().toISOString(), summary: mode + "-only-fixture", decisions: [] };
+        store.save();
+      } finally {
+        store.close();
+      }
+    }
+
+    await runOffice({ export: file, test: true });
+    const html = await readFile(file, "utf8");
+    if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
+    const { three, scene, report, app } = embedded(html);
+    expect(report).toMatchObject({
+      mode: "test",
+      crm: true,
+      board: false,
+      review: { summary: "test-only-fixture" },
+    });
+    expect(html.includes("live-only-fixture")).toBe(false);
+
+    const build = dirname(createRequire(import.meta.url).resolve("three"));
+    const asset = (name: string) => readFile(join(packageRoot, "office", name), "utf8");
+    expect(three.includes(await readFile(join(build, "..", "LICENSE"), "utf8"))).toBe(true);
+    expect(three.includes(await readFile(join(build, "three.min.js"), "utf8"))).toBe(true);
+    expect(scene).toBe(await asset("scene.js"));
+    expect(app).toBe(await asset("app.js"));
+    for (const source of [three, scene, app]) expect(() => new Script(source)).not.toThrow();
+
+    const css = await asset("style.css");
+    expect(html.includes("<style>" + css + "</style>")).toBe(true);
+    expect(css).not.toMatch(/@import/i);
+    for (const [, target] of css.matchAll(/url\(\s*["']?([^"')\s]+)/gi))
+      expect(target).toMatch(/^(?:data:|#)/i);
+    const markup = html.replace(/<script>[\s\S]*?<\/script>/gi, "");
+    expect(markup).not.toMatch(/\b(?:src|href|poster)\s*=\s*["'](?!data:|#)/i);
+    const policy = markup.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/i)?.[1];
+    expect(policy).toContain("default-src 'none'");
+    expect(policy).not.toMatch(/https?:|\bconnect-src\s+(?!'none')/i);
+
+    await expect(runOffice({ export: file })).rejects.toMatchObject({ code: "EEXIST" });
+    expect((await readFile(file, "utf8")) === html).toBe(true);
+    expect(network).not.toHaveBeenCalled();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("rejects ambiguous export formats before opening any files", async () => {
+  await expect(runOffice({ export: "office.html", snapshot: "office.json" })).rejects.toThrow(/one output/i);
+});

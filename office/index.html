@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smoothway HQ · Agent office</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7Zm0 20V12L3 7m9 5 9-5M7.5 4.5l9 5"/></symbol>
+  <symbol id="walk" viewBox="0 0 24 24"><circle cx="14" cy="4" r="2"/><path d="m5 13 2-4 5-2 4 5h4M12 7l-2 8 5 2 1 5M5 22l4-3 1-4"/></symbol>
+  <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4l7 7m-7-7 7-7"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5 2.3c-1.5 1-2 1.5-2 2.5m0 3v.1"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M8 3H3v5m18 0V3h-5M3 16v5h5m8 0h5v-5"/></symbol>
+  <symbol id="target" viewBox="0 0 24 24"><path d="M12 2v5m0 10v5m10-10h-5M7 12H2"/><circle cx="12" cy="12" r="8"/></symbol>
+  <symbol id="team" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-2q0-4 7-4t7 4v2m0-15a3 3 0 0 1 0 6m2 3q4 0 4 5"/></symbol>
+  <symbol id="history" viewBox="0 0 24 24"><path d="M3 5v5h5m-5 0a9 9 0 1 1 2 8M12 7v5l4 2"/></symbol>
+  <symbol id="log" viewBox="0 0 24 24"><path d="M10 6h11M10 12h11M10 18h11M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2"/></symbol>
+  <symbol id="mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4v16l13-8z"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="report" viewBox="0 0 24 24"><path d="M14 3H5v18h14V8Zm0 0v5h5M9 12h6m-6 4h5"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+  <symbol id="minus" viewBox="0 0 24 24"><path d="M4 12h16"/></symbol>
+  <symbol id="tick" viewBox="0 0 24 24"><path d="m5 12 4 4 10-10"/></symbol>
+</svg>
+<header>
+  <div class="brand"><svg viewBox="0 0 38 38" aria-hidden="true" class="logo"><path fill="#ffce69" d="m19 1 16 9-16 9-16-9z"/><path fill="#f69d49" d="m3 13 16 9 16-9v7l-16 9-16-9z"/><path fill="#dc7642" d="m3 23 16 9 16-9v5l-16 9-16-9z"/></svg> Smoothway <b>HQ</b></div>
+  <nav class="switch" aria-label="Camera">
+    <button id="overview" aria-pressed="true"><svg><use href="#cube"/></svg>Overview</button>
+    <button id="visit" aria-pressed="false"><svg><use href="#walk"/></svg>Walk</button>
+  </nav>
+  <div class="actions">
+    <button id="connection" title="Inspect data sources">Connecting</button>
+    <button class="icon" id="helpbtn" title="Controls and shortcuts" aria-label="Help"><svg><use href="#help"/></svg></button>
+    <button class="icon" id="full" title="Toggle full screen" aria-label="Full screen"><svg><use href="#expand"/></svg></button>
+  </div>
+</header>
+<main>
+  <section class="stage" aria-label="Studio">
+    <div class="floortitle"><span class="eyebrow"><i></i> Floor <span id="number">01</span></span><h1 id="project">Venture studio</h1></div>
+    <div id="space"></div>
+    <div id="reticle" hidden></div>
+    <div id="zoom" class="glass">
+      <button data-zoom="1.18" class="icon" aria-label="Zoom in" title="Zoom in"><svg><use href="#plus"/></svg></button>
+      <button data-zoom="0.85" class="icon" aria-label="Zoom out" title="Zoom out"><svg><use href="#minus"/></svg></button>
+      <button id="reset" class="icon" title="Reset view" aria-label="Reset view"><svg><use href="#target"/></svg></button>
+    </div>
+    <div id="keypad" hidden><button data-key="KeyW">↑</button><button data-key="KeyA">←</button><button data-key="KeyS">↓</button><button data-key="KeyD">→</button></div>
+    <button id="interact" hidden></button>
+    <div id="guide">Drag to rotate &nbsp; · &nbsp; Scroll to zoom &nbsp; · &nbsp; Click a desk to inspect</div>
+    <div id="transport" class="glass" hidden>
+      <button id="replay" title="Play saved activity" aria-label="Play replay"><svg><use href="#play"/></svg></button>
+      <div class="timeline">
+        <div class="line"><strong id="moment">Replay run</strong><span id="when"></span></div>
+        <input type="range" id="scrub" aria-label="Replay position" min="0" max="1000" value="1000">
+      </div>
+      <button id="speed" title="Change playback speed">20×</button>
+      <button id="end" class="icon" title="Jump to final results" aria-label="Jump to final results"><svg viewBox="0 0 24 24"><path d="m5 5 10 7-10 7zM19 5v14"/></svg></button>
+    </div>
+    <button id="openteam" class="glass"><svg><use href="#team"/></svg>Team</button>
+  </section>
+  <aside id="drawer" class="glass" aria-label="Office directory">
+    <nav class="tabs" aria-label="Work">
+      <button data-tab="team">Team</button>
+      <button data-tab="log">Tasks <span id="jobs">0</span></button>
+      <button data-tab="drafts">Drafts <span id="mailcount">0</span></button>
+      <button id="dismiss" class="icon" aria-label="Close panel"><svg><use href="#close"/></svg></button>
+    </nav>
+    <div id="inspector"><p>Opening the office…</p></div>
+  </aside>
+</main>
+<dialog id="modal"><div class="line"><h2 id="caption"></h2><button id="exit" aria-label="Close dialog" class="icon"><svg><use href="#close"/></svg></button></div><div id="explain"></div></dialog>
+<noscript>Download and open this file in a browser with JavaScript enabled to explore the office.</noscript>
+<script src="three.min.js"></script>
+<script src="scene.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

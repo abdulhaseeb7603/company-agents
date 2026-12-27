@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { runOffice } from "./office-export.js";
 import { venture } from "./business/cli.js";
 import { ZodError } from "zod";
 import { Command } from "commander";
@@ -64,6 +65,15 @@ program
 program.command("doctor").description("Check system health and prerequisites").action(doctorCommand);
 
 program.command("deploy").description("Show private VPS setup instructions").action(deployCommand);
+
+program
+  .command("office")
+  .description("Inspect the team and its work in a private 3D office")
+  .option("--port <port>", "loopback port (default 3200)")
+  .option("--test", "show the test sales database with the current Paperclip board")
+  .option("--snapshot <file>", "write private JSON instead of listening")
+  .option("--export <file>", "write a private self-contained HTML replay instead of listening")
+  .action(runOffice);
 
 venture(program);
 

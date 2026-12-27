@@ -32,13 +32,15 @@
     "test:cli": "npm run build && node scripts/smoke.mjs",
     "test:native": "npm run build && node scripts/smoke.mjs --native",
     "test:stack": "npm run build && node scripts/stack-smoke.mjs",
-    "check": "npm run build && npm test && node scripts/smoke.mjs"
+    "check": "npm run build && npm test && node scripts/smoke.mjs",
+    "office": "npm run build && node dist/index.js office"
   },
   "engines": {
     "node": ">=22.13.0"
   },
   "files": [
     "dist",
+    "office",
     "templates",
     "personas",
     "docker",
@@ -55,6 +57,7 @@
     "nodemailer": "^11.4.0",
     "ora": "^8.2.0",
     "picocolors": "^1.1.1",
+    "three": "0.160.1",
     "yaml": "^2.8.3",
     "zod": "^4.6.7"
   },

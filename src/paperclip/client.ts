@@ -76,8 +76,9 @@ export class PaperclipClient {
     return this.request<{status:string}>("/api/issues/"+id);
   }
 
-  async comments(id:string) {
-    return this.request<{body:string}[]>("/api/issues/"+id+"/comments");
+  async comments(id: string, limit?: number) {
+    const query = limit ? "?order=desc&limit=" + limit : "";
+    return this.request<{ body: string; createdAt: string }[]>("/api/issues/" + id + "/comments" + query);
   }
 
   async healthCheck(): Promise<HealthCheck> {
@@ -164,7 +165,8 @@ export class PaperclipClient {
     return this.request<Agent[]>(`/api/companies/${companyId}/agents`);
   }
 
-  async listIssues(companyId: string): Promise<Issue[]> {
-    return this.request<Issue[]>(`/api/companies/${companyId}/issues`);
+  async listIssues(companyId: string, recent?: number): Promise<Issue[]> {
+    const query = recent ? "?includeRoutineExecutions=true&sortField=updated&sortDir=desc&limit=" + recent : "";
+    return this.request<Issue[]>(`/api/companies/${companyId}/issues` + query);
   }
 }

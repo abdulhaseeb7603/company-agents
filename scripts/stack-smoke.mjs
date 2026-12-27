@@ -91,8 +91,16 @@ try {
     comments.some((m) => m.body.includes(marker)),
     "ZeroClaw response missing",
   );
+  await run(process.execPath, cli, "office", "--snapshot", "office.json");
+  const office = JSON.parse(await readFile(join(cwd, "office.json"), "utf8"));
+  assert.equal(office.board, true);
+  assert.equal(office.agents.length, 5);
+  const displayed = office.tasks.find((t) => t.id === issue.id);
+  assert.equal(displayed?.slug, "sales");
+  assert.equal(displayed?.status, "done");
+  assert.ok(displayed.comments.some((m) => m.body.includes(marker)), "Office missing worker result");
   console.log(
-    "Fresh install, repeat init, five schedules, live Paperclip and Rust issue round-trip passed.",
+    "Fresh install, repeat init, five schedules, live Paperclip, Rust issue and office report passed.",
   );
 } catch (error) {
   // Never dump secrets or customer records. This test owns the entire synthetic project.
