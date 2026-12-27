@@ -14,7 +14,7 @@ agents:
 
   - slug: analyst
     name: "Market Analyst"
-    role: research
+    role: researcher
     budget: 80
     heartbeat: "15 */2 * * 1-5"
     toolsets: [terminal, file, web, browser, vision]

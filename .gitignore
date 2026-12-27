@@ -2,3 +2,12 @@ node_modules/
 dist/
 .env
 *.log
+.env.*
+!.env.example
+.company-agents/
+.company-demo/
+agents/
+Caddyfile
+*.sqlite*
+*.db
+*.tgz

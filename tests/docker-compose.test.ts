@@ -1,80 +1,35 @@
 import { describe, it, expect } from "vitest";
 import YAML from "yaml";
 import { generateDockerCompose } from "../src/generators/docker-compose.js";
+import fs from "node:fs";
 
-describe("generateDockerCompose", () => {
-  const baseConfig = {
-    dashboardPort: 3100,
-    gatewayPort: 42617,
-    internetTools: [] as string[],
-    enableSearxng: false,
-    enableCaddy: false,
-  };
-
-  it("generates valid YAML", () => {
-    const output = generateDockerCompose(baseConfig);
-    const parsed = YAML.parse(output);
-    expect(parsed).toBeDefined();
-    expect(parsed.services).toBeDefined();
+describe("Docker runtime", () => {
+  const config = YAML.parse(generateDockerCompose());
+  const pc = config.services.paperclip;
+  it("uses only the local paperclip loopback and an opt-in search service", () => {
+    expect(Object.keys(config.services)).toEqual(["paperclip", "searxng"]);
+    expect(pc.environment.HOST).toBe("127.0.0.1");
+    expect(pc.environment.PAPERCLIP_BIND).toBe("loopback");
+    expect(pc.environment.PAPERCLIP_TELEMETRY_DISABLED).toBe("1");
+    expect(pc.network_mode).toBe("host");
+    expect(pc.healthcheck.test).toContain("http://127.0.0.1:3100/api/health");
+    expect(config.services.searxng.profiles).toEqual(["search"]);
+    expect(config.services.searxng.ports).toEqual(["127.0.0.1:8888:8080"]);
   });
-
-  it("includes paperclip service", () => {
-    const parsed = YAML.parse(generateDockerCompose(baseConfig));
-    expect(parsed.services.paperclip).toBeDefined();
-    expect(parsed.services.paperclip.build.dockerfile).toBe("docker/Dockerfile.paperclip");
+  it("only exposes read-only profiles and an aggregate brief to the container", () => {
+    expect(pc.volumes).toContain("./agents:/profiles:ro");
+    expect(pc.volumes).toContain("./.company-agents/brief.txt:/brief.txt:ro");
+    expect(pc.volumes.some((s:string)=>s.startsWith("./.company-agents:"))).toBe(false);
+    expect(pc.build.context).toBe("./docker");
   });
-
-  it("includes openclaw service built from Dockerfile", () => {
-    const parsed = YAML.parse(generateDockerCompose(baseConfig));
-    expect(parsed.services.openclaw).toBeDefined();
-    expect(parsed.services.openclaw.build.dockerfile).toBe("docker/Dockerfile.openclaw");
-  });
-
-  it("openclaw depends on healthy paperclip", () => {
-    const parsed = YAML.parse(generateDockerCompose(baseConfig));
-    expect(parsed.services.openclaw.depends_on.paperclip.condition).toBe("service_healthy");
-  });
-
-  it("defines three isolated networks", () => {
-    const parsed = YAML.parse(generateDockerCompose(baseConfig));
-    expect(parsed.networks.internal).toBeDefined();
-    expect(parsed.networks.internal.internal).toBe(true);
-    expect(parsed.networks["llm-egress"]).toBeDefined();
-    expect(parsed.networks["internet-egress"]).toBeDefined();
-  });
-
-  it("assigns services to correct networks", () => {
-    const parsed = YAML.parse(generateDockerCompose(baseConfig));
-    expect(parsed.services.paperclip.networks).toContain("internal");
-    expect(parsed.services.paperclip.networks).toContain("llm-egress");
-    expect(parsed.services.openclaw.networks).toContain("internal");
-    expect(parsed.services.paperclip.network_mode).toBeUndefined();
-  });
-
-  it("includes searxng only when enabled", () => {
-    const without = YAML.parse(generateDockerCompose(baseConfig));
-    expect(without.services.searxng).toBeUndefined();
-    const withSearch = YAML.parse(generateDockerCompose({ ...baseConfig, enableSearxng: true }));
-    expect(withSearch.services.searxng).toBeDefined();
-    expect(withSearch.services.searxng.networks).toContain("internet-egress");
-  });
-
-  it("includes caddy only when enabled", () => {
-    const without = YAML.parse(generateDockerCompose(baseConfig));
-    expect(without.services.caddy).toBeUndefined();
-    const withCaddy = YAML.parse(generateDockerCompose({ ...baseConfig, enableCaddy: true }));
-    expect(withCaddy.services.caddy).toBeDefined();
-  });
-
-  it("has healthcheck on paperclip service", () => {
-    const parsed = YAML.parse(generateDockerCompose(baseConfig));
-    expect(parsed.services.paperclip.healthcheck).toBeDefined();
-    expect(parsed.services.paperclip.healthcheck.test).toContain("curl");
-  });
-
-  it("exposes dashboard port via port mapping", () => {
-    const parsed = YAML.parse(generateDockerCompose(baseConfig));
-    expect(parsed.services.paperclip.ports).toBeDefined();
-    expect(parsed.services.paperclip.ports[0]).toContain("3100");
+  it("bundles all build files, pins the Rust binary and uses a non-root runtime", () => {
+    const dockerfile = fs.readFileSync("docker/" + pc.build.dockerfile, "utf8");
+    expect(dockerfile).toContain("zeroclaw-labs/zeroclaw/releases/download/v0.9.1");
+    expect(dockerfile).toContain("sha256sum -c");
+    expect(dockerfile).toContain("USER node");
+    for(const name of ["worker.mjs", "paperclip-entrypoint.sh", "company-analyze"]) {
+      expect(fs.existsSync("docker/" + name)).toBe(true);
+      expect(dockerfile).toContain(name);
+    }
   });
 });

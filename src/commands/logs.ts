@@ -1,28 +1,9 @@
-import shelljs from "shelljs";
-import pc from "picocolors";
-import { fatal } from "../utils/log.js";
+import { execFileSync } from "node:child_process";
+import { loadRuntime } from "./init.js";
 
-export function logsCommand(agent: string): void {
-  const safeSlug = agent.replace(/[^a-z0-9-]/gi, "");
-  if (!safeSlug) {
-    fatal("Invalid agent slug — must contain at least one alphanumeric character.");
-  }
-  console.log(pc.bold(`\nLogs for agent: ${safeSlug}\n`));
-
-  const result = shelljs.exec(
-    `docker compose logs openclaw --tail 100 2>&1 | grep -i "${safeSlug}"`,
-    { silent: true }
-  );
-
-  if (result.code !== 0 && result.stdout.trim() === "") {
-    fatal(`No logs found for agent "${agent}". Is the worker running?`);
-  }
-
-  const output = result.stdout.trim();
-  if (output) {
-    console.log(output);
-  } else {
-    console.log(pc.yellow("No matching log lines found."));
-  }
-  console.log("");
+export async function logsCommand(slug: string): Promise<void> {
+  const { state } = await loadRuntime();
+  if (!Object.hasOwn(state.agentMap, slug)) throw new Error("Unknown agent");
+  console.log("Latest review for", slug, "• See the agent's Runs tab in Paperclip for complete logs.");
+  execFileSync("docker", ["compose", "exec", "-T", "paperclip", "cat", "/paperclip/reports/" + slug + ".txt"], { stdio: "inherit" });
 }

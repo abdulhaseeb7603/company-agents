@@ -1,11 +1,13 @@
+import { loadRuntime, persist } from "./init.js";
 import inquirer from "inquirer";
-import shelljs from "shelljs";
+import {spawnSync} from "node:child_process";
 import ora from "ora";
 import pc from "picocolors";
 import { fatal } from "../utils/log.js";
 
 export async function destroyCommand(): Promise<void> {
-  console.log(`\n  ${pc.red(pc.bold("WARNING:"))} This will destroy all containers, volumes, and data.\n`);
+  const runtime = await loadRuntime();
+  console.log(`\n  ${pc.red(pc.bold("WARNING:"))} This will delete Paperclip data (sales records and profiles remain on disk).\n`);
 
   const { first } = await inquirer.prompt<{ first: boolean }>([
     {
@@ -35,10 +37,12 @@ export async function destroyCommand(): Promise<void> {
   }
 
   const spinner = ora("Destroying all services and volumes...").start();
-  const result = shelljs.exec("docker compose down -v", { silent: true });
-  if (result.code !== 0) {
+  const result = spawnSync("docker",["compose","--profile","search","down","-v"],{encoding:"utf8",timeout:120000});
+  if (result.status !== 0) {
     spinner.fail("Failed to destroy services");
-    fatal(result.stderr || "docker compose down -v failed");
+    fatal(result.stderr || "docker compose --profile search down -v failed");
   }
-  spinner.succeed("All services and volumes destroyed");
+  runtime.state = { agentMap: {}, routines: {}, scheduled: {} };
+  await persist(runtime);
+  spinner.succeed("Paperclip volume destroyed");
 }

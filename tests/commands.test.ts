@@ -1,15 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
 import { checkDocker, checkPort } from "../src/commands/doctor.js";
 
-vi.mock("shelljs", () => ({
-  default: {
-    exec: vi.fn((cmd: string) => {
-      if (cmd === "docker --version") {
-        return { code: 0, stdout: "Docker version 24.0.0, build abc123" };
-      }
-      return { code: 1, stdout: "", stderr: "not found" };
-    }),
-  },
+vi.mock("node:child_process",()=>({
+  spawnSync:vi.fn((cmd:string,args:string[])=>cmd==="docker"&&args[0]==="--version"?
+     {status:0,stdout:"Docker version 24.0.0, build abc123"}:{status:1,stderr:"not found"})
 }));
 
 describe("doctor", () => {

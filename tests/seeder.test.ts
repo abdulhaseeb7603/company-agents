@@ -1,83 +1,58 @@
-import { describe, it, expect, vi } from "vitest";
+import { it, expect, vi } from "vitest";
+import { readFileSync, readdirSync } from "node:fs";
+import YAML from "yaml";
 import { seedCompany } from "../src/paperclip/seeder.js";
-import type { CompanyTemplate } from "../src/schemas.js";
+import { CompanyTemplateSchema } from "../src/schemas.js";
+import { readPersona } from "../src/generators/agent-workspace.js";
 
-describe("seedCompany", () => {
-  const template: CompanyTemplate = {
-    name: "Test Agency",
-    mission: "Test mission statement for validation",
-    agents: [
-      {
-        slug: "director",
-        name: "Director",
-        role: "ceo",
-        budget: 25,
-        heartbeat: "0 9 * * *",
-        toolsets: ["terminal", "file", "web"],
-        internetTools: [],
-        goals: ["Lead the team"],
-      },
-      {
-        slug: "writer",
-        name: "Writer",
-        role: "cmo",
-        budget: 80,
-        heartbeat: "0 8 * * 1-5",
-        toolsets: ["terminal", "file", "web"],
-        internetTools: ["jina"],
-        reportsTo: "director",
-        goals: ["Write posts", "Research topics"],
-      },
-    ],
+const template = CompanyTemplateSchema.parse(YAML.parse(readFileSync("templates/venture.yaml","utf8")));
+function client() {
+  return {
+    createCompany: vi.fn().mockResolvedValue({id:"company"}),
+    createGoal: vi.fn().mockResolvedValue({id:"goal"}),
+    createProject: vi.fn().mockResolvedValue({id:"project"}),
+    createAgent: vi.fn().mockImplementation(async (_id, a) => ({id: a.name})),
+    setHiringApproval: vi.fn().mockResolvedValue(undefined),
+    createRoutine: vi.fn().mockImplementation(async (_id,r) => ({id:r.title})),
+    scheduleRoutine: vi.fn().mockResolvedValue(undefined),
   };
-
-  it("creates agents in dependency order (director before writer)", async () => {
-    const callOrder: string[] = [];
-    const mockClient = {
-      createCompany: vi.fn().mockResolvedValue({ id: "company-1" }),
-      createGoal: vi.fn().mockResolvedValue({ id: "goal-1" }),
-      createSecret: vi.fn().mockResolvedValue(undefined),
-      createAgent: vi.fn().mockImplementation(async (_companyId: string, req: { name: string }) => {
-        callOrder.push(req.name);
-        return { id: `agent-${req.name}` };
-      }),
-      createAgentKey: vi.fn().mockResolvedValue({ key: "ak-123" }),
-      createIssue: vi.fn().mockResolvedValue({ id: "issue-1", identifier: "PAP-1" }),
-    };
-
-    await seedCompany(mockClient, template, "sk-test");
-    expect(callOrder[0]).toBe("Director");
-    expect(callOrder[1]).toBe("Writer");
-  });
-
-  it("sets reportsTo on child agents using parent agent ID", async () => {
-    const mockClient = {
-      createCompany: vi.fn().mockResolvedValue({ id: "company-1" }),
-      createGoal: vi.fn().mockResolvedValue({ id: "goal-1" }),
-      createSecret: vi.fn().mockResolvedValue(undefined),
-      createAgent: vi.fn().mockImplementation(async (_companyId: string, req: { name: string }) => {
-        return { id: `id-${req.name.toLowerCase()}` };
-      }),
-      createAgentKey: vi.fn().mockResolvedValue({ key: "ak-123" }),
-      createIssue: vi.fn().mockResolvedValue({ id: "issue-1", identifier: "PAP-1" }),
-    };
-
-    await seedCompany(mockClient, template, "sk-test");
-    const writerCall = mockClient.createAgent.mock.calls[1];
-    expect(writerCall[1].reportsTo).toBe("id-director");
-  });
-
-  it("creates issues for each agent goal", async () => {
-    const mockClient = {
-      createCompany: vi.fn().mockResolvedValue({ id: "company-1" }),
-      createGoal: vi.fn().mockResolvedValue({ id: "goal-1" }),
-      createSecret: vi.fn().mockResolvedValue(undefined),
-      createAgent: vi.fn().mockResolvedValue({ id: "agent-1" }),
-      createAgentKey: vi.fn().mockResolvedValue({ key: "ak-123" }),
-      createIssue: vi.fn().mockResolvedValue({ id: "issue-1", identifier: "PAP-1" }),
-    };
-
-    await seedCompany(mockClient, template, "sk-test");
-    expect(mockClient.createIssue).toHaveBeenCalledTimes(3);
-  });
+}
+it.each(readdirSync("templates"))("validates shipped profiles in %s", async name => {
+  const data = CompanyTemplateSchema.parse(YAML.parse(readFileSync("templates/" + name, "utf8")));
+  for (const agent of data.agents) {
+    const persona = await readPersona(agent);
+    expect(persona.length).toBeGreaterThan(50);
+    if (agent.slug === "outreach" || agent.slug === "sales") expect(persona).toContain("Outreach Specialist");
+  }
+});
+it("registers managers first and wires all five routines to the correct process and timezone", async () => {
+  const api = client();
+  const state = await seedCompany(api,{ ...template, agents: [...template.agents].reverse() }, undefined, undefined, "Asia/Karachi");
+  expect(api.createAgent.mock.calls[0][1].name).toBe("Growth Manager");
+  for (const agent of template.agents) {
+    expect(api.createAgent).toHaveBeenCalledWith("company", expect.objectContaining({
+      name: agent.name, reportsTo: agent.reportsTo ? "Growth Manager" : undefined,
+      adapterType: "process", budgetMonthlyCents: agent.budget * 100,
+      adapterConfig: expect.objectContaining({ args: expect.arrayContaining([agent.slug]) }),
+    }));
+    expect(api.scheduleRoutine).toHaveBeenCalledWith(agent.name + " review", agent.heartbeat, "Asia/Karachi");
+  }
+  expect(api.createRoutine.mock.calls.every(c => c[1].status === "paused")).toBe(true);
+  await seedCompany(api, template, state);
+  expect(api.createAgent).toHaveBeenCalledTimes(5);
+  expect(api.createRoutine).toHaveBeenCalledTimes(5);
+  expect(api.scheduleRoutine).toHaveBeenCalledTimes(5);
+});
+it("restores hiring policy even if the process adapter rejects an agent", async () => {
+  const api = client();
+  api.createAgent.mockRejectedValueOnce(new Error("Unavailable"));
+  await expect(seedCompany(api, template)).rejects.toThrow("Unavailable");
+  expect(api.setHiringApproval).toHaveBeenLastCalledWith("company", true);
+  expect(api.createRoutine).not.toHaveBeenCalled();
+});
+it("refuses cyclic reporting structures before any POST", async () => {
+  const api = client(), bad = structuredClone(template);
+  bad.agents[0].reportsTo = "sales";
+  await expect(seedCompany(api, bad)).rejects.toThrow("Circular");
+  expect(api.createCompany).not.toHaveBeenCalled();
 });

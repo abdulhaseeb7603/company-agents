@@ -1,0 +1,50 @@
+name: Venture
+mission: Find evidence of a costly customer problem, validate a focused offer and earn a paid pilot.
+agents:
+  - slug: growth
+    name: Growth Manager
+    role: ceo
+    budget: 20
+    heartbeat: "0 10 * * 1-5"
+    toolsets: []
+    goals:
+      - Summarize the latest specialist reports and funnel metrics for the owner.
+      - Identify the single decision needed, conflicting evidence, and the next test.
+  - slug: research
+    name: Market Researcher
+    role: researcher
+    budget: 15
+    heartbeat: "0 8 * * 1-5"
+    reportsTo: growth
+    toolsets: []
+    goals:
+      - Rank customer problems using direct evidence. Challenge weak buyer intent and unresolved competition.
+      - Recommend one interview question that could disprove our strongest assumption.
+  - slug: product
+    name: Product Lead
+    role: pm
+    budget: 15
+    heartbeat: "15 8 * * 1-5"
+    reportsTo: growth
+    toolsets: []
+    goals:
+      - Propose the smallest private demonstration and a measurable pilot acceptance test.
+  - slug: sales
+    name: Sales Lead
+    role: general
+    soulTemplate: outreach.soul.md
+    budget: 15
+    heartbeat: "30 8 * * 1-5"
+    reportsTo: growth
+    toolsets: []
+    goals:
+      - Review potential buyers, unanswered objections, follow-ups due and offer drafts for human approval.
+  - slug: operations
+    name: Operations Lead
+    role: cfo
+    budget: 10
+    heartbeat: "45 8 * * 1-5"
+    reportsTo: growth
+    toolsets: []
+    goals:
+      - Reconcile signed scope, payment evidence and delivery obligations. Flag missing costs or uncertain margin.

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { venture } from "./business/cli.js";
+import { ZodError } from "zod";
 import { Command } from "commander";
 import { initCommand } from "./commands/init.js";
 import { statusCommand } from "./commands/status.js";
@@ -16,7 +18,7 @@ const program = new Command();
 program
   .name("company-agents")
   .description("Deploy AI agent teams as business employees in Paperclip")
-  .version("0.1.0");
+  .version("0.2.0");
 
 program
   .command("init")
@@ -49,32 +51,32 @@ program
 program
   .command("remove")
   .argument("<slug>", "Agent slug")
-  .description("Remove an agent directory")
+  .description("Pause an agent and retain its workspace")
   .action(removeCommand);
 
-program
-  .command("update")
-  .description("Pull latest images and restart services")
-  .action(updateCommand);
+program.command("update").description("Rebuild pinned services").action(updateCommand);
 
 program
   .command("destroy")
-  .description("Destroy all containers, volumes, and data")
+  .description("Destroy local Paperclip deployment data after confirmation")
   .action(destroyCommand);
 
-program
-  .command("doctor")
-  .description("Check system health and prerequisites")
-  .action(doctorCommand);
+program.command("doctor").description("Check system health and prerequisites").action(doctorCommand);
 
-program
-  .command("deploy")
-  .description("Push to VPS via SSH + Caddy auto-SSL")
-  .action(deployCommand);
+program.command("deploy").description("Show private VPS setup instructions").action(deployCommand);
 
-// Default: run init when invoked as npx create-company-agents
-if (process.argv.length <= 2) {
-  initCommand();
-} else {
-  program.parse();
+venture(program);
+
+try {
+  if (process.argv.length <= 2) await initCommand();
+  else await program.parseAsync();
+} catch (e) {
+  const details =
+    e instanceof ZodError
+      ? e.issues.map((i) => i.path.join(".") + " " + i.message).join(", ")
+      : e instanceof Error
+        ? e.message
+        : "Unknown failure";
+  console.error("Error: " + details.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ""));
+  process.exitCode = 1;
 }

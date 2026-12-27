@@ -1,5 +1,5 @@
 import fs from "fs/promises";
-import shelljs from "shelljs";
+import {spawnSync} from "node:child_process";
 import pc from "picocolors";
 import { success, warn } from "../utils/log.js";
 
@@ -9,16 +9,16 @@ interface CheckResult {
 }
 
 export function checkDocker(): CheckResult {
-  const result = shelljs.exec("docker --version", { silent: true });
-  if (result.code !== 0) {
+  const result = spawnSync("docker",["--version"],{encoding:"utf8",timeout:15000});
+  if (result.status !== 0) {
     return { ok: false, message: "Docker is not installed" };
   }
   return { ok: true, message: result.stdout.trim() };
 }
 
 export function checkDockerRunning(): CheckResult {
-  const result = shelljs.exec("docker info", { silent: true });
-  if (result.code !== 0) {
+  const result = spawnSync("docker",["info"],{encoding:"utf8",timeout:15000});
+  if (result.status !== 0) {
     return { ok: false, message: "Docker daemon is not running" };
   }
   return { ok: true, message: "Docker is running" };
@@ -35,7 +35,7 @@ async function checkFileExists(filePath: string, label: string): Promise<CheckRe
 
 export async function checkPort(port: number): Promise<CheckResult> {
   try {
-    const response = await fetch(`http://localhost:${port}/api/health`);
+    const response = await fetch(`http://127.0.0.1:${port}/api/health`);
     if (response.ok) {
       return { ok: true, message: `Port ${port} is reachable` };
     }
@@ -64,7 +64,7 @@ export async function doctorCommand(): Promise<void> {
     printResult(runningCheck);
   }
 
-  const envCheck = await checkFileExists(".env", ".env");
+  const envCheck = await checkFileExists(".company-agents/runtime.json", "Agent configuration");
   printResult(envCheck);
 
   const composeCheck = await checkFileExists("docker-compose.yml", "docker-compose.yml");

@@ -64,6 +64,13 @@ describe("AgentDefSchema", () => {
     expect(result.success).toBe(false);
   });
 
+  it.each(["61 10 * * *", "0 25 * * *", "*/0 * * * *", "0 0 * * 5-1", "0 0 * 13 *", "0 0 0 * *"])(
+    "rejects invalid schedule %s",
+    (heartbeat) => {
+      expect(AgentDefSchema.safeParse({ ...validAgent, heartbeat }).success).toBe(false);
+    },
+  );
+
   it("accepts valid cron expressions", () => {
     for (const cron of ["*/30 * * * *", "0 9,14 * * 1-5", "0 0 1 * *"]) {
       const result = AgentDefSchema.safeParse({ ...validAgent, heartbeat: cron });
@@ -82,7 +89,7 @@ describe("AgentDefSchema", () => {
   it("accepts optional soulTemplate", () => {
     const result = AgentDefSchema.safeParse({
       ...validAgent,
-      soulTemplate: "agency-agents/marketing/content-strategist",
+      soulTemplate: "outreach.soul.md",
     });
     expect(result.success).toBe(true);
   });

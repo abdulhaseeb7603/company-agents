@@ -14,7 +14,7 @@ agents:
 
   - slug: prospector
     name: "Lead Prospector"
-    role: research
+    role: researcher
     budget: 60
     heartbeat: "10 8,11,14,17 * * 1-5"
     toolsets: [terminal, file, web, browser]
@@ -27,11 +27,12 @@ agents:
   - slug: outreach
     name: "Outreach Specialist"
     role: general
+    soulTemplate: outreach.soul.md
     budget: 40
     heartbeat: "30 9,14 * * 1-5"
     toolsets: [terminal, file, web, image_gen, todo]
     internetTools: [jina]
     reportsTo: manager
     goals:
-      - "Send personalized outreach messages"
-      - "Follow up on warm leads within 24 hours"
+      - "Prepare personalized outreach drafts for owner approval"
+      - "Flag warm leads due for follow-up within 24 hours"

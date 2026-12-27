@@ -1,4 +1,4 @@
-import shelljs from "shelljs";
+import {spawnSync} from "node:child_process";
 import pc from "picocolors";
 import ora from "ora";
 import { PaperclipClient } from "../paperclip/client.js";
@@ -13,8 +13,8 @@ interface DockerService {
 export async function statusCommand(): Promise<void> {
   const spinner = ora("Checking services...").start();
 
-  const result = shelljs.exec("docker compose ps --format json", { silent: true });
-  if (result.code !== 0) {
+  const result = spawnSync("docker",["compose","ps","--format","json"],{encoding:"utf8",timeout:15000});
+  if (result.status !== 0) {
     spinner.fail("Failed to get Docker status");
     fatal(result.stderr || "docker compose ps failed");
   }
@@ -59,7 +59,7 @@ export async function statusCommand(): Promise<void> {
 
   const healthSpinner = ora("Checking Paperclip health...").start();
   try {
-    const client = new PaperclipClient("http://localhost:3100", "");
+    const client = new PaperclipClient("http://127.0.0.1:3100", "");
     const health = await client.healthCheck();
     healthSpinner.succeed(`Paperclip: ${pc.green(health.status)}${health.deploymentMode ? ` (${health.deploymentMode})` : ""}`);
   } catch {

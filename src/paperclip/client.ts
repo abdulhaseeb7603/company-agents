@@ -4,8 +4,7 @@ import type {
 } from "../types.js";
 
 const MAX_RETRIES = 3;
-const RETRY_DELAY_MS = 1000;
-const NO_RETRY_STATUSES = [409, 422];
+const RETRY_DELAY_MS = 250;
 
 export class PaperclipClient {
   private baseUrl: string;
@@ -23,10 +22,11 @@ export class PaperclipClient {
     const url = `${this.baseUrl}${path}`;
     let lastError: Error | undefined;
 
-    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    const limit = options.method ? 1 : MAX_RETRIES;
+    for (let attempt = 0; attempt < limit; attempt++) {
       try {
         const response = await fetch(url, {
-          ...options,
+          ...options, signal: AbortSignal.timeout(30000), redirect: "error",
           headers: { ...this.headers, ...options.headers as Record<string, string> },
         });
 
@@ -37,12 +37,12 @@ export class PaperclipClient {
           );
           (error as unknown as Record<string, unknown>).status = response.status;
 
-          if (NO_RETRY_STATUSES.includes(response.status)) {
+          if (response.status < 500) {
             throw error;
           }
 
           lastError = error;
-          if (attempt < MAX_RETRIES - 1) {
+          if (attempt < limit - 1) {
             await new Promise(r => setTimeout(r, RETRY_DELAY_MS * (attempt + 1)));
             continue;
           }
@@ -57,7 +57,7 @@ export class PaperclipClient {
           throw error;
         }
         lastError = error instanceof Error ? error : new Error(String(error));
-        if (attempt < MAX_RETRIES - 1) {
+        if (attempt < limit - 1) {
           await new Promise(r => setTimeout(r, RETRY_DELAY_MS * (attempt + 1)));
           continue;
         }
@@ -74,8 +74,43 @@ export class PaperclipClient {
   async createCompany(name: string, mission: string): Promise<Company> {
     return this.request<Company>("/api/companies", {
       method: "POST",
-      body: JSON.stringify({ name, mission }),
+      body: JSON.stringify({ name, description: mission }),
     });
+  }
+
+  async setHiringApproval(id: string, required: boolean): Promise<void> {
+    await this.request("/api/companies/" + id, {
+      method: "PATCH", body: JSON.stringify({ requireBoardApprovalForNewAgents: required }),
+    });
+  }
+
+  async createProject(id: string, name: string): Promise<{id: string}> {
+    return this.request("/api/companies/" + id + "/projects", {
+      method: "POST", body: JSON.stringify({ name }),
+    });
+  }
+
+  async createRoutine(id: string, routine: {
+    title: string; description: string; assigneeAgentId: string; projectId: string;
+    goalId: string; status: "active" | "paused";
+  }): Promise<{id: string}> {
+    return this.request("/api/companies/" + id + "/routines", {
+      method: "POST", body: JSON.stringify(routine),
+    });
+  }
+
+  async scheduleRoutine(id: string, cronExpression: string, timezone: string): Promise<void> {
+    await this.request("/api/routines/" + id + "/triggers", {
+      method: "POST", body: JSON.stringify({ kind: "schedule", cronExpression, timezone }),
+    });
+  }
+
+  async pauseRoutine(id: string): Promise<void> {
+    await this.request("/api/routines/" + id, { method: "PATCH", body: JSON.stringify({ status: "paused" }) });
+  }
+
+  async pauseAgent(id: string): Promise<void> {
+    await this.request("/api/agents/" + id + "/pause", { method: "POST", body: "{}" });
   }
 
   async createAgent(companyId: string, agent: CreateAgentRequest): Promise<Agent> {

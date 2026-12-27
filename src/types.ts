@@ -6,18 +6,8 @@ export interface CreateAgentRequest {
   name: string;
   role?: string;
   title?: string;
-  adapterType: string;
-  adapterConfig: {
-    url?: string;
-    model?: string;
-    maxIterations?: number;
-    timeoutSec?: number;
-    persistSession?: boolean;
-    enabledToolsets?: string[];
-    sessionKeyStrategy?: string;
-    autoPairOnFirstConnect?: boolean;
-    authToken?: string;
-  };
+  adapterType: "process";
+  adapterConfig: { command: string; args: string[]; cwd: string; timeoutSec: number };
   reportsTo?: string;
   budgetMonthlyCents?: number;
 }
@@ -34,7 +24,7 @@ export interface CreateIssueRequest {
 export interface CreateGoalRequest {
   title: string;
   description?: string;
-  parentGoalId?: string;
+  level?: "company" | "task";
 }
 
 export interface CreateSecretRequest {
@@ -71,17 +61,4 @@ export interface Goal {
 export interface HealthCheck {
   status: string;
   deploymentMode?: string;
-}
-
-export interface WizardConfig {
-  deployTarget: "local" | "vps";
-  provider: "openrouter" | "anthropic" | "openai";
-  apiKey: string;
-  model: string;
-  template: CompanyTemplate;
-  internetTools: string[];
-  sshHost?: string;
-  sshUser?: string;
-  sshKeyPath?: string;
-  domain?: string;
 }

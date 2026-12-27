@@ -7,7 +7,7 @@ export async function listCommand(companyId: string): Promise<void> {
   const spinner = ora("Fetching agents...").start();
 
   try {
-    const client = new PaperclipClient("http://localhost:3100", "");
+    const client = new PaperclipClient("http://127.0.0.1:3100", "");
     const agents = await client.listAgents(companyId);
 
     if (agents.length === 0) {

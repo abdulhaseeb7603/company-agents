@@ -1,58 +1,44 @@
 services:
   paperclip:
-    image: company-agents-paperclip
     build:
-      context: .
-      dockerfile: docker/Dockerfile.paperclip
-    ports:
-      - ${DASHBOARD_PORT:-3100}:3100
+      context: ./docker
+      dockerfile: Dockerfile.paperclip
+      args:
+        LOCAL_UID: "1000"
+    network_mode: host
+    init: true
+    restart: unless-stopped
     environment:
-      - HOST=0.0.0.0
-      - PAPERCLIP_HOME=/paperclip
-      - PAPERCLIP_DEPLOYMENT_MODE=authenticated
-      - PAPERCLIP_PUBLIC_URL=${PUBLIC_URL:-http://localhost:3100}
-      - ANTHROPIC_API_KEY=${LLM_API_KEY:-}
+      PAPERCLIP_HOME: /paperclip
+      PAPERCLIP_TELEMETRY_DISABLED: "1"
+      PAPERCLIP_UPDATE_CHECK: "0"
+      DO_NOT_TRACK: "1"
+      PAPERCLIP_DEPLOYMENT_MODE: local_trusted
+      PAPERCLIP_BIND: loopback
+      HOST: 127.0.0.1
+      PORT: "3100"
+      PAPERCLIP_OPEN_BROWSER: "false"
     volumes:
       - paperclip-data:/paperclip
+      - ./agents:/profiles:ro
+      - ./.company-agents/brief.txt:/brief.txt:ro
+      - ./.company-agents/model-key:/run/model-key:ro
     healthcheck:
       test:
         - CMD
         - curl
-        - -sf
-        - http://localhost:3100/api/health
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - internal
-  zeroclaw:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.zeroclaw
-    restart: unless-stopped
-    environment:
-      - PROVIDER=${LLM_PROVIDER:-openrouter}
-      - API_KEY=${LLM_API_KEY}
-      - ZEROCLAW_MODEL=${DEFAULT_MODEL:-anthropic/claude-sonnet-4}
-      - ZEROCLAW_GATEWAY_PORT=42617
+        - -fsS
+        - http://127.0.0.1:3100/api/health
+      interval: 5s
+      timeout: 4s
+      retries: 45
+  searxng:
+    image: searxng/searxng:latest
+    profiles:
+      - search
+    ports:
+      - 127.0.0.1:8888:8080
     volumes:
-      - zeroclaw-data:/root/.zeroclaw
-    command:
-      - daemon
-    depends_on:
-      paperclip:
-        condition: service_healthy
-    networks:
-      - internal
-      - llm-egress
-      - internet-egress
-networks:
-  internal:
-    internal: true
-  llm-egress:
-    driver: bridge
-  internet-egress:
-    driver: bridge
+      - ./.company-agents/search:/etc/searxng
 volumes:
   paperclip-data: null
-  zeroclaw-data: null

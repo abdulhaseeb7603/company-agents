@@ -1,293 +1,88 @@
 # Company Agents
 
-Deploy a team of AI agents that run your business. One command. No config files.
+A supervised B2B sales operation for one founder. Find a specific customer problem, challenge the proposed solution, talk to buyers, submit a reviewed proposal and track the money through delivery. Each account has its own evidence, correspondence, next action and payment record.
 
-Company Agents sets up a fully autonomous AI workforce — with org charts, budgets, goals, persistent memory, and internet access — running on your own machine or VPS.
+**Start with the offline demo.** It uses fictional companies, a simulated model and fake payments. No Docker, mailbox, model download or API key is required for the demo. Nothing is sent.
 
-Built on [Paperclip](https://github.com/paperclipai/paperclip) (38K stars) for orchestration and [ZeroClaw](https://github.com/openagen/zeroclaw) for agent execution.
+## Try the branch
 
----
+Use Node 24 LTS and pnpm 11.25.0. Run from the checked-out project directory. All examples use this source version. The npm registry may have an older version.
 
-## Quick Start
-
-```bash
-npx create-company-agents
+```sh
+pnpm install --frozen-lockfile
+pnpm demo
 ```
 
-That's it. The wizard handles everything else.
+Open the private HTML dashboard printed by the command. Expand Oak Supply to inspect a complete simulated sale. Search for North Tools to review an unsent introduction. Each demo runs in a new directory under `.company-demo`.
 
----
+For the commands below, make the built CLI available on PATH. From the project directory run `npm pack` and then `npm install -g ./create-company-agents-0.2.0.tgz`. Alternatively, substitute `node /absolute/path/to/company-agents/dist/index.js` for `company-agents`. Start each real business in a **new private directory**. Preserve older OpenClaw data separately. Do not initialize in the source checkout or upgrade a production installation in place.
 
-## What Happens When You Run It
+## Choose an engine
 
-**Step 1** — The wizard asks 4 questions:
+| Profile | What runs | Setup |
+| --- | --- | --- |
+| Lightweight default | [ZeroClaw 0.9.1](https://github.com/zeroclaw-labs/zeroclaw/releases/tag/v0.9.1) Rust binary on demand, Ollama, SQLite | Install the binary on PATH, install Ollama, run `ollama pull qwen3:8b` and start the local server. No Docker required. |
+| Direct model | Local Ollama and SQLite | Set `VENTURE_AI=ollama` in `.env.sales`. Useful for checking local generation independently. |
+| Full organization | Paperclip, PostgreSQL, on-demand ZeroClaw, five role profiles and scheduled reviews | Run `company-agents init` in an empty directory. Choose Venture and Ollama. See [deployment and recovery](docs/runtime.md). |
 
-```
-? Where will you deploy?          → Local Docker
-? Choose your LLM provider:       → OpenRouter / Anthropic / OpenAI
-? Enter your API key:             → sk-...
-? Choose a company template:      → Content Agency (5 agents)
-```
+The full profile supports hosted models as well. The host venture CLI discovers an initialized deployment automatically. It uses the analyst profile via Docker unless explicitly overridden. Local inference uses your memory and electricity. The model generally consumes more resources than the worker. [Integration decisions and sources](docs/decisions.md) explain the trade-offs.
 
-**Step 2** — It automatically:
-- Generates Docker Compose config
-- Creates agent identities and personalities
-- Starts Paperclip (dashboard + orchestration)
-- Starts ZeroClaw (agent runtime, 8.8MB Rust binary)
-- Seeds your company: agents, goals, budgets, tasks
-- Prints your dashboard URL
+## Run a first experiment
 
-**Step 3** — Open `http://localhost:3100` and watch your agents work.
+Copy [the settings example](examples/sales.env.example) to `.env.sales` in your new directory. Leave sending disabled. Set the model and operator identity. Test and live records use separate databases. Run the following commands one at a time.
 
----
-
-## Prerequisites
-
-- **Docker** — [Install Docker](https://docs.docker.com/get-docker/)
-- **Node.js 20+** — [Install Node.js](https://nodejs.org/)
-- **An API key** from [OpenRouter](https://openrouter.ai/), [Anthropic](https://console.anthropic.com/), or [OpenAI](https://platform.openai.com/)
-
----
-
-## Company Templates
-
-Pick a pre-built team or create your own.
-
-### Content Agency (5 agents)
-
-| Agent | Role | Heartbeat |
-|-------|------|-----------|
-| Creative Director | Manages team, reviews all output | Weekdays 9am |
-| Content Writer | Blog posts, articles, long-form | Weekdays 9am, 2pm |
-| Social Manager | Social media posts, scheduling | Daily 8am |
-| SEO Analyst | Keyword research, optimization | Weekdays 10am |
-| Visual Designer | Graphics, banners, visual assets | Weekdays 9am |
-
-### Research Firm (4 agents)
-
-| Agent | Role | Heartbeat |
-|-------|------|-----------|
-| Research Director | Assigns research tasks, reviews | Weekdays 9am |
-| Research Analyst | Deep-dive analysis, reports | Weekdays 9am, 3pm |
-| Data Scientist | Data analysis, visualization | Weekdays 10am |
-| Report Writer | Compiles findings into reports | Weekdays 2pm |
-
-### Lead Generation (4 agents)
-
-| Agent | Role | Heartbeat |
-|-------|------|-----------|
-| Sales Director | Strategy, pipeline management | Weekdays 9am |
-| Outreach Specialist | Prospecting, cold outreach | Weekdays 9am, 1pm |
-| CRM Manager | Lead tracking, follow-ups | Daily 8am |
-| Copywriter | Email copy, landing pages | Weekdays 10am |
-
----
-
-## CLI Commands
-
-After setup, manage your company from the terminal:
-
-```bash
-company-agents status            # Container health + agent overview
-company-agents list <companyId>  # List all agents
-company-agents logs <agent>      # See what an agent has been doing
-company-agents add <companyId>   # Hire a new agent (interactive)
-company-agents remove <slug>     # Fire an agent
-company-agents doctor            # System health check
-company-agents deploy            # Push to VPS with auto-SSL
-company-agents update            # Pull latest images, restart
-company-agents destroy           # Tear everything down
+```sh
+company-agents venture doctor
+company-agents venture scout "Find a paid pilot for distributors retyping purchase orders from PDFs"
+company-agents venture dashboard
 ```
 
----
+Scout plans public search terms, collects problem descriptions and existing solutions, and asks a second model pass to challenge the first. Only grounded ideas with two distinct cited URLs and an alternative can qualify for a test. Check whether the sources represent independent buyers and the exact same problem. A public complaint is a lead for investigation. Only a buyer can establish willingness to pay.
 
-## How It Works
-
-```
-┌─────────────────────────────────────────────────┐
-│              Docker (your machine)                │
-│                                                   │
-│  ┌─────────────┐       WebSocket       ┌────────┐│
-│  │  Paperclip  │◄─────────────────────►│ZeroClaw││
-│  │  Port 3100  │  openclaw-gateway      │Port    ││
-│  │             │  adapter               │42617   ││
-│  │ - Dashboard │                        │        ││
-│  │ - Org chart │  1. Heartbeat fires    │- Agent ││
-│  │ - Budgets   │  2. Task sent via WS   │  brain ││
-│  │ - Goals     │  3. Agent executes     │- Memory││
-│  │ - Issues    │  4. Result returned    │- Tools ││
-│  └─────────────┘                        └────────┘│
-└─────────────────────────────────────────────────┘
+```sh
+company-agents venture show I1
+company-agents venture choose I1 --why "Two distributors confirmed different ERP import failures and existing tools miss them"
+company-agents venture source "purchase order entry consultant"
+company-agents venture triage
+company-agents venture show P1
 ```
 
-**Paperclip** is the control plane — it manages who does what, when, and tracks spending.
+These examples assume I1 and P1 exist and survived review. Use your own evidence and IDs. A weak result is a reason to change the search or stop. Use [the detailed operating guide](docs/operator.md) for the complete path from a verified contact to a paid, delivered pilot.
 
-**ZeroClaw** is the execution engine — it runs agents with persistent memory, tool use, and LLM calls.
+## Operating model
 
-They communicate via WebSocket through the OpenClaw Gateway protocol.
+| Responsible party | What happens |
+| --- | --- |
+| Researcher and skeptic | Propose offers with source excerpts. Identify alternatives, missing evidence and a test that could disprove the idea. |
+| Sales | Screen requests, draft outreach and handle buyer questions. Queue a single follow-up after four days without a reply. |
+| Founder | Verify relevance and contact rights. Review every message. Set scope, pricing and timing. Record the buyer's explicit acceptance. |
+| Operations | Match payments against the agreed terms. Track outstanding delivery and logged expenses. |
+| Manager | Summarize recent conversations and decisions with `venture review`. The optional Paperclip manager also reads the latest specialist reports. |
 
-### The Heartbeat Cycle
+The sales engine enforces state transitions. Board workers have read-only analysis profiles and no mailbox, payment or sales database tools. Paperclip routines start paused by default. Host `venture watch` handles repeated inbox and payment checks and queues drafts. It never dispatches them. Push a reviewed message with its exact approval code only after verifying the recipient and content.
 
-1. Paperclip checks the agent's cron schedule (e.g., weekdays 9am)
-2. Finds the highest-priority unfinished task for that agent
-3. Sends the task to ZeroClaw via WebSocket
-4. ZeroClaw loads the agent's identity + memory, calls the LLM, uses tools
-5. Result streams back to Paperclip, logged on the issue
-6. Budget is deducted based on token usage
-7. Agent memory is persisted for next session
+## Connections
 
----
+| Function | Free-first route | Alternative |
+| --- | --- | --- |
+| Market research | GitHub Issues and Hacker News search, or owner-supplied evidence | Self-hosted SearXNG for broader discovery |
+| Models | Ollama with a local model | OpenRouter, Anthropic or OpenAI via full setup |
+| CRM, approvals and reports | SQLite and a self-contained HTML dashboard | Optional Paperclip review board |
+| Outreach and replies | Manual email with `record-sent` and `note` | A dedicated SMTP and IMAP mailbox with TLS |
+| Meetings | Agree by email | Add an existing HTTPS booking page |
+| Payment | Verified manual invoice instructions and independent reconciliation | Stripe Checkout for eligible businesses |
 
-## What Each Agent Gets
-
-Every agent has its own workspace:
-
-```
-agents/<slug>/.zeroclaw/
-├── config.toml                # LLM model, provider, gateway config
-└── workspace/
-    ├── IDENTITY.md            # Name, role, organization
-    ├── SOUL.md                # Personality, behavior, communication style
-    ├── MEMORY.md              # Persistent memory (grows over time)
-    └── USER.md                # User preferences (grows over time)
-```
-
-- **IDENTITY.md** — "I am Content Writer at Content Agency"
-- **SOUL.md** — "I write in a professional but engaging tone. I always cite sources."
-- **MEMORY.md** — Agent remembers context across sessions
-- **Budget** — Each agent has a spending cap. Manager agents review subordinate spend
-- **Heartbeat** — Cron schedule for when the agent checks in and works
-- **Goals** — Tracked in the Paperclip dashboard with progress updates
-
----
-
-## Agent Capabilities
-
-### Built-in Tools
-- Shell execution (sandboxed)
-- File read/write
-- Git operations
-- HTTP requests
-- Browser automation (Playwright)
-- Screenshots
-- Persistent memory (SQLite-backed hybrid vector + keyword search)
-
-### Internet Access (optional per agent)
-- **Jina Reader** — Read any web page as clean text
-- **xreach** — Twitter/X reading via cookie auth
-- **yt-dlp** — YouTube transcripts from any video
-- **SearXNG** — Self-hosted private search engine
-- **DuckDuckGo** — Free web search (always available)
-
-### LLM Providers
-- **OpenRouter** — 200+ models, pay-per-token
-- **Anthropic** — Claude directly
-- **OpenAI** — GPT models directly
-
----
-
-## Security
-
-- **3 isolated Docker networks**: `internal` (agents ↔ orchestrator only), `llm-egress` (LLM API calls), `internet-egress` (only agents with internet tools)
-- **Non-root containers** — both Paperclip and ZeroClaw run as unprivileged users
-- **Workspace sandboxing** — ZeroClaw blocks access to 14 system directories and dotfiles
-- **Budget caps** — no agent can overspend its allocation
-- **No data leaves your machine** — everything runs locally, API keys stay in your `.env`
-
----
-
-## Deploy to VPS
-
-```bash
-company-agents deploy
-```
-
-Prompts for SSH credentials and domain name, then:
-1. Copies your project to the remote server
-2. Starts Docker with Caddy for automatic HTTPS
-3. Your dashboard is live at `https://yourdomain.com`
-
----
-
-## Persona Translator
-
-Import any of the **144 agent templates** from [agency-agents](https://github.com/msitarzewski/agency-agents) (65K stars) and automatically convert them to ZeroClaw format:
-
-```
-agency-agents template          →  ZeroClaw workspace
-─────────────────────────────      ──────────────────
-Your Identity & Memory          →  IDENTITY.md
-Your Core Mission               →  SOUL.md (Your Role)
-Your Workflow Process            →  SOUL.md (How You Work)
-Your Technical Deliverables      →  SOUL.md (What You Deliver)
-Your Communication Style         →  SOUL.md (Communication Style)
-Critical Rules You Must Follow   →  SOUL.md (What to Avoid)
-```
-
----
-
-## Project Structure
-
-```
-create-company-agents/
-├── src/
-│   ├── index.ts                 # CLI entry point (Commander.js)
-│   ├── schemas.ts               # Zod schemas for validation
-│   ├── types.ts                 # TypeScript interfaces
-│   ├── commands/
-│   │   ├── init.ts              # Setup wizard
-│   │   ├── status.ts            # Container + agent health
-│   │   ├── list.ts              # List agents
-│   │   ├── add.ts               # Add new agent (interactive)
-│   │   ├── remove.ts            # Remove agent
-│   │   ├── logs.ts              # Agent logs
-│   │   ├── doctor.ts            # System diagnostics
-│   │   ├── deploy.ts            # VPS deployment
-│   │   ├── update.ts            # Pull + restart
-│   │   └── destroy.ts           # Teardown
-│   ├── generators/
-│   │   ├── docker-compose.ts    # Docker Compose YAML generator
-│   │   ├── hermes-home.ts       # Agent workspace generator
-│   │   ├── env.ts               # .env file generator
-│   │   └── caddyfile.ts         # Caddy reverse proxy config
-│   ├── paperclip/
-│   │   ├── client.ts            # Paperclip REST API client
-│   │   └── seeder.ts            # Company + agent seeder
-│   └── persona/
-│       └── translator.ts        # agency-agents → ZeroClaw converter
-├── docker/
-│   ├── Dockerfile.paperclip     # Paperclip + OpenClaw adapter
-│   └── Dockerfile.zeroclaw      # ZeroClaw binary (7MB)
-├── templates/                   # Pre-built company YAML templates
-├── personas/                    # Agent personality files
-├── tests/                       # 58 tests (Vitest)
-└── package.json
-```
-
----
+[Research adapters](docs/research.md) · [Mailbox and payments](docs/channels.md) · [Runtime](docs/runtime.md) · [Founder guide](docs/operator.md) · [Tests](docs/verification.md)
 
 ## Development
 
-```bash
-git clone https://github.com/abdulhaseeb7603/company-agents.git
-cd company-agents
-pnpm install
-pnpm test          # 58 tests
-pnpm build         # TypeScript → dist/
+```sh
+pnpm run typecheck
+pnpm run check
+pnpm run test:native
+pnpm run test:stack
 ```
 
----
-
-## Built With
-
-| Project | Stars | Role |
-|---------|-------|------|
-| [Paperclip](https://github.com/paperclipai/paperclip) | 38K | Agent orchestration, dashboard, budgets, governance |
-| [ZeroClaw](https://github.com/openagen/zeroclaw) | 1.6K | Agent runtime, memory, tools, gateway (8.8MB Rust binary) |
-| [agency-agents](https://github.com/msitarzewski/agency-agents) | 65K | 144 agent persona templates |
-
----
-
-## License
+The check suite needs OpenSSL for temporary loopback mail fixtures. The last two commands are optional integration checks. They require free loopback ports. See [test prerequisites](docs/verification.md). The entire workflow is designed for small pilots, one operator and one active hypothesis per directory.
 
 MIT

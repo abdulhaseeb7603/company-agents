@@ -1,18 +1,21 @@
-FROM node:20-slim
-RUN apt-get update && apt-get install -y --no-install-recommends curl && \
-    rm -rf /var/lib/apt/lists/*
-
-# Install Paperclip with built-in OpenClaw gateway adapter
-RUN npm install -g paperclipai @paperclipai/adapter-openclaw-gateway
-
-# Non-root user for embedded Postgres
-RUN useradd -m -s /bin/bash paperclip && \
-    mkdir -p /paperclip && chown -R paperclip:paperclip /paperclip
-USER paperclip
-
-VOLUME /paperclip
-EXPOSE 3100
-
-COPY --chown=paperclip:paperclip docker/paperclip-entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+FROM node:24-bookworm-slim
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git libicu72 && rm -rf /var/lib/apt/lists/*
+RUN set -eu; case "$TARGETARCH" in \
+   amd64) arch=x86_64; digest=0fee052e761f3c36ac83c39f2003ab3b5c58d36059f1ab3c4457051f6b1700ff ;; \
+   arm64) arch=aarch64; digest=fa489ca807cd731157b66f736d5107e56544f3c01167689bb48163e3dfe82c8b ;; \
+   *) echo "Requires amd64 or arm64" >&2; exit 1 ;; esac; \
+   curl -fsSL --retry 3 "https://github.com/zeroclaw-labs/zeroclaw/releases/download/v0.9.1/zeroclaw-${arch}-unknown-linux-musl.tar.gz" -o /tmp/zc.tgz; \
+   echo "$digest  /tmp/zc.tgz" | sha256sum -c -; \
+   tar xzf /tmp/zc.tgz -C /usr/local/bin zeroclaw; rm /tmp/zc.tgz; zeroclaw --version
+WORKDIR /opt/company
+RUN npm install --omit=dev --ignore-scripts --no-audit --no-fund paperclipai@2026.1221.0 && \
+    (cd node_modules/@embedded-postgres/linux-* && node scripts/hydrate-symlinks.js) && \
+    npm cache clean --force && mkdir -p /paperclip && chown node:node /paperclip
+ENV PATH="/opt/company/node_modules/.bin:${PATH}"
+COPY worker.mjs ./
+COPY --chmod=755 paperclip-entrypoint.sh company-analyze /usr/local/bin/
+ARG LOCAL_UID=1000
+RUN usermod --non-unique -u "$LOCAL_UID" node && chown node:node /paperclip
+USER node
+ENTRYPOINT ["/usr/local/bin/paperclip-entrypoint.sh"]

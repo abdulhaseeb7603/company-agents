@@ -1,100 +1,40 @@
 import YAML from "yaml";
 
-interface ComposeConfig {
-  dashboardPort: number;
-  gatewayPort: number;
-  internetTools: string[];
-  enableSearxng: boolean;
-  enableCaddy: boolean;
-}
-
-export function generateDockerCompose(config: ComposeConfig): string {
-  const dp = config.dashboardPort;
-  const gp = config.gatewayPort;
-
-  const services: Record<string, unknown> = {
-    paperclip: {
-      image: "company-agents-paperclip",
-      build: {
-        context: ".",
-        dockerfile: "docker/Dockerfile.paperclip",
+export function generateDockerCompose(): string {
+  return YAML.stringify({
+    services: {
+      paperclip: {
+        build: { context: "./docker", dockerfile: "Dockerfile.paperclip", args: { LOCAL_UID: String(process.platform === "linux" && process.getuid?.() || 1000) } },
+        // Paperclip local_trusted MUST bind loopback. Never proxy it publicly.
+        network_mode: "host",
+        init: true,
+        restart: "unless-stopped",
+        environment: {
+          PAPERCLIP_HOME: "/paperclip",
+          PAPERCLIP_TELEMETRY_DISABLED: "1", PAPERCLIP_UPDATE_CHECK: "0", DO_NOT_TRACK: "1",
+          PAPERCLIP_DEPLOYMENT_MODE: "local_trusted",
+          PAPERCLIP_BIND: "loopback",
+          HOST: "127.0.0.1",
+          PORT: "3100",
+          PAPERCLIP_OPEN_BROWSER: "false",
+        },
+        volumes: [
+          "paperclip-data:/paperclip",
+          "./agents:/profiles:ro",
+          "./.company-agents/brief.txt:/brief.txt:ro",
+          "./.company-agents/model-key:/run/model-key:ro",
+        ],
+        healthcheck: {
+          test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3100/api/health"],
+          interval: "5s", timeout: "4s", retries: 45,
+        },
       },
-      networks: ["internal", "llm-egress"],
-      ports: [`\${DASHBOARD_PORT:-${dp}}:${dp}`],
-      environment: [
-        "PAPERCLIP_HOME=/paperclip",
-        "ANTHROPIC_API_KEY=${LLM_API_KEY:-}",
-      ],
-      volumes: ["paperclip-data:/paperclip"],
-      healthcheck: {
-        test: ["CMD", "curl", "-sf", `http://127.0.0.1:${dp}/api/health`],
-        interval: "10s",
-        timeout: "5s",
-        retries: 5,
-      },
-    },
-    openclaw: {
-      build: {
-        context: ".",
-        dockerfile: "docker/Dockerfile.openclaw",
-      },
-      networks: ["internal", "llm-egress"],
-      restart: "unless-stopped",
-      environment: [
-        "OPENCLAW_PROVIDER=${LLM_PROVIDER:-openrouter}",
-        "OPENROUTER_API_KEY=${LLM_API_KEY}",
-        `OPENCLAW_MODEL=\${DEFAULT_MODEL:-anthropic/claude-sonnet-4}`,
-        `OPENCLAW_GATEWAY_PORT=${gp}`,
-      ],
-      volumes: ["openclaw-data:/openclaw-data"],
-      command: ["gateway", "run", "--port", String(gp), "--host", "0.0.0.0"],
-      depends_on: {
-        paperclip: { condition: "service_healthy" },
+      searxng: {
+        image: "searxng/searxng:latest", profiles: ["search"],
+        ports: ["127.0.0.1:8888:8080"],
+        volumes: ["./.company-agents/search:/etc/searxng"],
       },
     },
-  };
-
-  if (config.enableSearxng) {
-    services.searxng = {
-      image: "searxng/searxng:latest",
-      networks: ["internal", "internet-egress"],
-      ports: ["8888:8888"],
-    };
-  }
-
-  if (config.enableCaddy) {
-    services.caddy = {
-      image: "caddy:2-alpine",
-      profiles: ["production"],
-      networks: ["internal"],
-      ports: ["80:80", "443:443"],
-      volumes: [
-        "./Caddyfile:/etc/caddy/Caddyfile",
-        "caddy-data:/data",
-      ],
-    };
-  }
-
-  const compose: Record<string, unknown> = {
-    services,
-    networks: {
-      internal: {
-        internal: true,
-        driver: "bridge",
-      },
-      "llm-egress": {
-        driver: "bridge",
-      },
-      "internet-egress": {
-        driver: "bridge",
-      },
-    },
-    volumes: {
-      "paperclip-data": null,
-      "openclaw-data": null,
-      ...(config.enableCaddy ? { "caddy-data": null } : {}),
-    },
-  };
-
-  return YAML.stringify(compose, { lineWidth: 0 });
+    volumes: { "paperclip-data": null },
+  });
 }

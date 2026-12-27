@@ -1,9 +1,16 @@
 {
   "name": "create-company-agents",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Deploy AI agent teams as business employees with one command",
-  "keywords": ["ai-agents", "paperclip", "openclaw", "automation", "company", "orchestration"],
+  "description": "Discover and sell a paid B2B pilot with a supervised ZeroClaw team",
+  "keywords": [
+    "ai-agents",
+    "paperclip",
+    "zeroclaw",
+    "automation",
+    "company",
+    "orchestration"
+  ],
   "homepage": "https://github.com/abdulhaseeb7603/company-agents",
   "bugs": "https://github.com/abdulhaseeb7603/company-agents/issues",
   "repository": {
@@ -20,33 +27,44 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "npm run build && npm test"
+    "prepublishOnly": "npm run build && npm test",
+    "demo": "npm run build && node dist/index.js venture demo",
+    "test:cli": "npm run build && node scripts/smoke.mjs",
+    "test:native": "npm run build && node scripts/smoke.mjs --native",
+    "test:stack": "npm run build && node scripts/stack-smoke.mjs",
+    "check": "npm run build && npm test && node scripts/smoke.mjs"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.13.0"
   },
   "files": [
     "dist",
     "templates",
     "personas",
     "docker",
-    "README.md"
+    "README.md",
+    "docs",
+    "examples"
   ],
   "license": "MIT",
   "dependencies": {
     "commander": "^12.1.0",
+    "imapflow": "^2.15.2",
     "inquirer": "^9.3.8",
+    "mailparser": "^3.15.14",
+    "nodemailer": "^11.4.0",
     "ora": "^8.2.0",
     "picocolors": "^1.1.1",
-    "shelljs": "^0.8.5",
     "yaml": "^2.8.3",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/inquirer": "^9.0.9",
     "@types/node": "^22.19.15",
-    "@types/shelljs": "^0.8.17",
+    "@types/nodemailer": "^8.0.2",
+    "prettier": "^3.10.3",
     "typescript": "^5.9.3",
-    "vitest": "^2.1.9"
-  }
+    "vitest": "^4.1.12"
+  },
+  "packageManager": "pnpm@11.25.0"
 }
