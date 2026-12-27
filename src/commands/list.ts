@@ -1,13 +1,13 @@
 import pc from "picocolors";
 import ora from "ora";
-import { PaperclipClient } from "../paperclip/client.js";
+import {ownerClient} from "../paperclip/owner.js";
 import { fatal } from "../utils/log.js";
 
 export async function listCommand(companyId: string): Promise<void> {
   const spinner = ora("Fetching agents...").start();
 
   try {
-    const client = new PaperclipClient("http://127.0.0.1:3100", "");
+    const client = await ownerClient();
     const agents = await client.listAgents(companyId);
 
     if (agents.length === 0) {

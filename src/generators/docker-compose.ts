@@ -5,14 +5,18 @@ export function generateDockerCompose(): string {
     services: {
       paperclip: {
         build: { context: "./docker", dockerfile: "Dockerfile.paperclip", args: { LOCAL_UID: String(process.platform === "linux" && process.getuid?.() || 1000) } },
-        // Paperclip local_trusted MUST bind loopback. Never proxy it publicly.
+        // Owner sessions authenticate calls across the container boundary.
         network_mode: "host",
         init: true,
         restart: "unless-stopped",
         environment: {
           PAPERCLIP_HOME: "/paperclip",
           PAPERCLIP_TELEMETRY_DISABLED: "1", PAPERCLIP_UPDATE_CHECK: "0", DO_NOT_TRACK: "1",
-          PAPERCLIP_DEPLOYMENT_MODE: "local_trusted",
+          PAPERCLIP_DEPLOYMENT_MODE: "authenticated",
+          PAPERCLIP_DEPLOYMENT_EXPOSURE: "private",
+          PAPERCLIP_PUBLIC_URL: "http://127.0.0.1:3100",
+          PAPERCLIP_AUTH_BASE_URL_MODE: "explicit",
+          PAPERCLIP_AUTH_PUBLIC_BASE_URL: "http://127.0.0.1:3100",
           PAPERCLIP_BIND: "loopback",
           HOST: "127.0.0.1",
           PORT: "3100",

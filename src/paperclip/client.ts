@@ -10,11 +10,12 @@ export class PaperclipClient {
   private baseUrl: string;
   private headers: Record<string, string>;
 
-  constructor(apiUrl: string, token: string) {
+  constructor(apiUrl: string, token: string, session?:string) {
     this.baseUrl = apiUrl;
     this.headers = {
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(session ? { Cookie: session, Origin: new URL(apiUrl).origin } : {}),
     };
   }
 
@@ -33,7 +34,7 @@ export class PaperclipClient {
         if (!response.ok) {
           const body = await response.json().catch(() => ({}));
           const error = new Error(
-            `Paperclip API error: ${response.status} ${response.statusText} - ${JSON.stringify(body)}`
+            `Paperclip API error: ${response.status} ${options.method??"GET"} ${path} ${response.statusText} - ${JSON.stringify(body)}`
           );
           (error as unknown as Record<string, unknown>).status = response.status;
 
@@ -65,6 +66,18 @@ export class PaperclipClient {
     }
 
     throw lastError ?? new Error("Request failed after retries");
+  }
+
+  async claimFirstAdmin():Promise<void> {
+    await this.request("/api/bootstrap/claim",{method:"POST",body:"{}"});
+  }
+
+  async issueStatus(id:string) {
+    return this.request<{status:string}>("/api/issues/"+id);
+  }
+
+  async comments(id:string) {
+    return this.request<{body:string}[]>("/api/issues/"+id+"/comments");
   }
 
   async healthCheck(): Promise<HealthCheck> {

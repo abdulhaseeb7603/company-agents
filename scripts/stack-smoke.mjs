@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { strict as assert } from "node:assert";
 import { randomBytes } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
-import { PaperclipClient } from "../dist/paperclip/client.js";
+import { ownerClient } from "../dist/paperclip/owner.js";
 
 const cli = resolve("dist/index.js"),
   name = "venturetest" + randomBytes(8).toString("hex");
@@ -56,7 +56,7 @@ try {
   assert.equal(Object.keys(initial.scheduled).length, 5);
   await run(process.execPath, cli, "init");
   assert.deepEqual(await state(), initial);
-  const client = new PaperclipClient(api, "");
+  const client = await ownerClient(join(cwd, ".company-agents"));
   assert.equal((await client.listAgents(initial.companyId)).length, 5);
   const issue = await client.createIssue(initial.companyId, {
     title: "Local stack test",
@@ -65,12 +65,12 @@ try {
     projectId: initial.projectId,
   });
   for (let i = 0; i < 120; i++) {
-    const status = await (await fetch(api + "/api/issues/" + issue.id)).json();
+    const status = await client.issueStatus(issue.id);
     if (status.status === "done") break;
     assert.notEqual(status.status, "blocked");
     await pause(1000);
   }
-  const comments = await (await fetch(api + "/api/issues/" + issue.id + "/comments")).json();
+  const comments = await client.comments(issue.id);
   assert.ok(
     comments.some((m) => m.body.includes(marker)),
     "ZeroClaw response missing",
@@ -78,6 +78,24 @@ try {
   console.log(
     "Fresh install, repeat init, five schedules, live Paperclip and Rust issue round-trip passed.",
   );
+} catch (error) {
+  // Never dump secrets or customer records. This test owns the entire synthetic project.
+  console.error("Stack smoke failed:", String(error.message).slice(-1000));
+  if (started) {
+    const logs = await run("docker", "compose", "logs", "--tail", "50", "paperclip").catch(() => null);
+    if (logs)
+      console.error(
+        logs.stdout
+          .split("\n")
+          .filter(
+            (line) =>
+              /error|warn|fail/i.test(line) && !/auth|secret|key|token|password|http/i.test(line),
+          )
+          .slice(-10)
+          .join("\n"),
+      );
+  }
+  process.exitCode = 1;
 } finally {
   server.close();
   if (started)

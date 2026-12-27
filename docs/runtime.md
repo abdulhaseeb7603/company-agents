@@ -4,7 +4,7 @@ Use the native ZeroClaw engine and local Ollama for the lightest configuration. 
 
 ## Start a private deployment
 
-Use a dedicated non-root account on a trusted Linux host with Docker Compose v2 and an installed local Ollama model. Docker Desktop users need Linux containers and [host networking enabled](https://docs.docker.com/engine/network/drivers/host/). The Paperclip service shares the host network so it can bind the dashboard to loopback and access Ollama at 127.0.0.1. Anyone with local machine access may be able to administer this deployment. Use only on a private, single-user host.
+Use a dedicated non-root account on a trusted Linux host with Docker Compose v2 and an installed local Ollama model. Docker Desktop users need Linux containers and [host networking enabled](https://docs.docker.com/engine/network/drivers/host/). The Paperclip service shares the host network so it can bind the dashboard to loopback and access Ollama at 127.0.0.1. The server uses private authenticated mode. A user with access to the project files or Docker can administer this deployment. Use only on a private, single-user host.
 
 Run these commands in an empty project directory with the built CLI installed on PATH. The repository itself contains build assets and an example Compose file, so initialization there will intentionally fail to prevent accidental overwrites.
 
@@ -18,9 +18,13 @@ company-agents doctor
 
 The defaults use the five-role Venture template and Ollama. Set `COMPANY_AGENTS_MODEL` before initialization for another local model. Run `company-agents init` without defaults for other templates or a hosted model. Hosted inference transfers prompts, including the supplied evidence, to that provider. The wizard writes the key locally in `.company-agents/model-key`. Keep the entire installation private and out of version control. The key, brief and agent profiles mount read-only, separately from the host's prospect records.
 
-Open [Paperclip](http://127.0.0.1:3100) and check **Routines**. The default schedules start paused. They use the timezone of the computer running setup. Enable them individually when ready. The research, product, sales and operations roles review the latest aggregate brief. Growth reads the latest available specialist reports, including their timestamps. Missing and stale reports deserve attention. Add specific context to a manual assignment for a focused review.
+On first setup, the CLI creates a local owner account on the new private Paperclip instance. It registers through the standard email and password flow and claims the first administrator role using the resulting session. The generated email is a local username under a reserved domain. No email delivery is required.
 
-For a VPS, initialize on the VPS and use an SSH tunnel. `company-agents deploy` prints instructions. Never publish the local-trusted dashboard through an Internet-facing proxy.
+Open [Paperclip](http://127.0.0.1:3100), sign in with the address and password stored in `.company-agents/owner.json`, and check **Routines**. The owner file is private and is never mounted into workers. Keep a secure backup. If you change your password, update that local file too. The host CLI signs in as this operator when it manages the team. Setup will refuse a different deployment mode or an existing instance that belongs to someone else.
+
+The default schedules start paused. They use the timezone of the computer running setup. Enable them individually when ready. The research, product, sales and operations roles review the latest aggregate brief. Growth reads the latest available specialist reports, including their timestamps. Missing and stale reports deserve attention. Add specific context to a manual assignment for a focused review.
+
+For a VPS, initialize on the VPS and use an SSH tunnel. `company-agents deploy` prints instructions. Never publish this private dashboard through an Internet-facing proxy.
 
 ## How a review runs
 

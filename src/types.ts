@@ -61,4 +61,6 @@ export interface Goal {
 export interface HealthCheck {
   status: string;
   deploymentMode?: string;
+  deploymentExposure?: string;
+  bootstrapStatus?: string;
 }

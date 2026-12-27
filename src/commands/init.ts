@@ -8,7 +8,7 @@ import { promptProvider } from "../wizard/provider.js";
 import { promptTemplate } from "../wizard/template.js";
 import { generateDockerCompose } from "../generators/docker-compose.js";
 import { createAgentWorkspace, packageRoot, readPersona, type Model } from "../generators/agent-workspace.js";
-import { PaperclipClient } from "../paperclip/client.js";
+import { createOwner,ownerClient } from "../paperclip/owner.js";
 import { seedCompany, topologicalSort, type SeedResult } from "../paperclip/seeder.js";
 import { CompanyTemplateSchema, type CompanyTemplate } from "../schemas.js";
 
@@ -42,9 +42,10 @@ export async function scaffold(runtime: Runtime, key: string): Promise<void> {
   topologicalSort(template.agents);
   const souls = await Promise.all(template.agents.map(readPersona));
   await Promise.all(["docker", "agents", "docker-compose.yml", "compose.yaml", "compose.yml",
-    "docker-compose.yaml", ".company-agents/model-key", ".company-agents/search", statePath].map(ensureAbsent));
+    "docker-compose.yaml", ".company-agents/model-key", ".company-agents/owner.json", ".company-agents/search", statePath].map(ensureAbsent));
   await fs.mkdir(".company-agents", { recursive: true, mode: 0o700 });
   const ignores="\n# Company Agents private data\n.env\n.env.*\n.company-agents/\n.company-demo/\nagents/\n";
+  await createOwner(".company-agents");
   await fs.appendFile(".gitignore",ignores,{mode:0o600});
   await fs.mkdir(".company-agents/search", { mode: 0o755 });
   await fs.writeFile(".company-agents/model-key", key, { flag: "wx", mode: 0o600 });
@@ -93,19 +94,16 @@ export async function initCommand(): Promise<void> {
     if (e.code !== "ENOENT") throw e;
     return chooseRuntime();
   });
-  const client = new PaperclipClient("http://127.0.0.1:3100", "");
   // Never seize a port or mutate a different instance of Paperclip.
   const ownsPort = () => execFileSync("docker", ["compose", "ps", "-q", "paperclip"], { encoding: "utf8" }).trim();
   if (!ownsPort() && await fetch("http://127.0.0.1:3100", { redirect: "manual", signal: AbortSignal.timeout(1200) }).catch(() => null)) {
     throw new Error("Port 3100 is occupied. Stop the other service before starting this project.");
   }
   execFileSync("docker", ["compose", "up", "-d", "--build", "--wait", "paperclip"], { stdio: "inherit" });
-  const health = await client.healthCheck();
-  if (health.deploymentMode !== "local_trusted") {
-    throw new Error("Expected a local Paperclip instance on 127.0.0.1:3100. Check Docker host networking.");
-  }
+  const client = await ownerClient(".company-agents", true);
   if (runtime.state.companyId) await client.listAgents(runtime.state.companyId);
   await seedCompany(client, runtime.template, runtime.state, () => persist(runtime), runtime.timezone, runtime.active);
   console.log("Paperclip http://127.0.0.1:3100 •", runtime.template.name, runtime.state.companyId);
+  console.log("Use the local sign-in details in .company-agents/owner.json. Keep this file private.");
   console.log("Manage scheduled reviews in Routines. Time zone", runtime.timezone);
 }

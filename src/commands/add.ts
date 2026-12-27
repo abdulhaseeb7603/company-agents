@@ -1,5 +1,5 @@
 import inquirer from "inquirer";
-import { PaperclipClient } from "../paperclip/client.js";
+import {ownerClient} from "../paperclip/owner.js";
 import { createAgentWorkspace, readPersona } from "../generators/agent-workspace.js";
 import { AgentDefSchema, CompanyTemplateSchema } from "../schemas.js";
 import { seedCompany } from "../paperclip/seeder.js";
@@ -22,7 +22,7 @@ export async function addCommand(companyId: string): Promise<void> {
   runtime.template = CompanyTemplateSchema.parse({ ...template, agents: [...template.agents, agent] });
   await createAgentWorkspace("agents", agent, template.name, await readPersona(agent), runtime.model);
   await persist(runtime);
-  await seedCompany(new PaperclipClient("http://127.0.0.1:3100", ""), runtime.template,
+  await seedCompany(await ownerClient(), runtime.template,
     runtime.state, () => persist(runtime), runtime.timezone, false);
   console.log("Agent registered with a paused review schedule", agent.slug);
 }
