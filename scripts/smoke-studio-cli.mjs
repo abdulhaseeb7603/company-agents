@@ -72,13 +72,19 @@ const server = createServer(async (req, res) => {
       : { name: flat || "mcp__local__sample" };
     const patch = done && !patchSent;
     patchSent ||= patch;
+    if (patch) assert.ok(tools.includes("exec_command"), "Codex needs its staged command tool");
+    if (patchSent && !patch) {
+      // Only fixture output from this private working copy can be present.
+      const output = body.input?.find((x) => x.type === "function_call_output");
+      if (output) console.log("Staged edit", String(output.output).slice(0, 320));
+    }
     const item = patch
       ? {
-          id: "ct_" + id,
-          type: "custom_tool_call",
+          id: "fc_" + id,
+          type: "function_call",
           call_id: "call_" + id,
-          name: "apply_patch",
-          input: "*** Begin Patch\n*** Add File: codex-edit.txt\n+staged answer\n*** End Patch",
+          name: "exec_command",
+          arguments: JSON.stringify({ cmd: "echo staged answer > codex-edit.txt", login: false }),
         }
       : call
         ? { id: "fc_" + id, type: "function_call", call_id: "call_" + id, ...fn, arguments: "{}" }
@@ -91,7 +97,7 @@ const server = createServer(async (req, res) => {
           };
     emit("response.output_item.added", {
       output_index: 0,
-      item: { ...item, ...(patch ? { input: "" } : call ? { arguments: "" } : { content: [] }) },
+      item: { ...item, ...(patch || call ? { arguments: "" } : { content: [] }) },
     });
     emit("response.output_item.done", { output_index: 0, item });
     emit("response.completed", {

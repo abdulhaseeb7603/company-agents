@@ -76,4 +76,3 @@ The owner capability lives in the printed URL fragment. Anyone with it can start
 ## Verification
 
 Run `npm run check`. For the browser test install Python Playwright and Chromium, then run `python scripts/smoke-studio.py --webgl`. Add `--mobile` to check touch controls. For the installed native clients, use `node scripts/smoke-studio-cli.mjs`. The fixtures simulate hosted model responses on loopback and use dummy credentials. They exercise the actual filesystem, CLI and MCP transports without a provider bill.
-
