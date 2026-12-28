@@ -1,0 +1,27 @@
+SMOOTHWAY STUDIO   /   WINDOWS x64
+
+1. Extract the whole ZIP to a permanent directory outside your projects.
+2. Double-click Start-Studio.cmd for an installed, signed-in Codex or Claude Code.
+   For DeepSeek, use DeepSeek-Studio.cmd and enter your API key at the hidden
+   prompt. The launcher keeps the key in memory for that session.
+3. Select a trusted project folder or drag a folder onto the launcher.
+   Keep the terminal open. If the browser does not open, use the private
+   URL in the terminal. Keep that URL secret.
+4. Pick a desk, choose Assign and try "Write a QUICKSTART.md for this project."
+   Use Activity to stop a job. Use Review files to inspect and apply edits.
+   Press R to open a different folder without restarting the app.
+
+STUDIO TAB
+Edit the agent's runtime, model and role. Add a Markdown skill or a trusted
+local MCP server first, then select the agent and check the items to enable.
+A skill imports instructions only. MCP programs can act immediately on your
+computer. Use trusted servers and read-only credentials wherever possible.
+
+PRIVACY AND COST
+Model providers may receive project text. Keep secrets out of project folders.
+Connected services and AI calls can incur usage charges. A delegated goal
+can start several calls. Changes are staged for text files only. Keep backups.
+Ctrl+C stops the server. Your private local data stays in %USERPROFILE%\.smoothway.
+
+GUIDE
+https://github.com/abdulhaseeb7603/company-agents/blob/feat/zeroclaw-sales-operations/docs/studio.md

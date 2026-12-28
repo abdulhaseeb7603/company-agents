@@ -201,7 +201,9 @@ with tempfile.TemporaryDirectory() as t, ThreadingHTTPServer(("127.0.0.1", 0), F
     with subprocess.Popen(launch,
                           cwd=root, env=env, stdout=subprocess.PIPE, text=True) as proc:
         try:
-            address = proc.stdout.readline().strip().split()[-1]
+            address = next((line.strip().split()[-1] for line in proc.stdout
+                            if line.startswith("Private Studio URL ")), "")
+            assert address.startswith("http://127.0.0.1:") and "#control=" in address, "Studio failed to start"
             with sync_playwright() as pw:
                 flags = ["--no-zygote", "--single-process"] if params.chromium else []
                 flags += ["--enable-unsafe-swiftshader", "--use-gl=angle", "--use-angle=swiftshader"] if params.webgl else ["--disable-webgl"]

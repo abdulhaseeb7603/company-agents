@@ -25,7 +25,8 @@ let turn = 0,
   gotTool,
   gotPrompt,
   gotToken,
-  done;
+  done,
+  patchSent;
 
 // The same selected tool must work through both provider-native clients.
 const server = createServer(async (req, res) => {
@@ -69,18 +70,28 @@ const server = createServer(async (req, res) => {
     const fn = namespaced
       ? { namespace: ns?.name || "mcp__local", name: "sample" }
       : { name: flat || "mcp__local__sample" };
-    const item = call
-      ? { id: "fc_" + id, type: "function_call", call_id: "call_" + id, ...fn, arguments: "{}" }
-      : {
-          id: "msg_" + id,
-          type: "message",
-          role: "assistant",
-          content: [{ type: "output_text", text: report }],
-          phase: "final_answer",
-        };
+    const patch = done && !patchSent;
+    patchSent ||= patch;
+    const item = patch
+      ? {
+          id: "ct_" + id,
+          type: "custom_tool_call",
+          call_id: "call_" + id,
+          name: "apply_patch",
+          input: "*** Begin Patch\n*** Add File: codex-edit.txt\n+staged answer\n*** End Patch",
+        }
+      : call
+        ? { id: "fc_" + id, type: "function_call", call_id: "call_" + id, ...fn, arguments: "{}" }
+        : {
+            id: "msg_" + id,
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: report }],
+            phase: "final_answer",
+          };
     emit("response.output_item.added", {
       output_index: 0,
-      item: { ...item, ...(call ? { arguments: "" } : { content: [] }) },
+      item: { ...item, ...(patch ? { input: "" } : call ? { arguments: "" } : { content: [] }) },
     });
     emit("response.output_item.done", { output_index: 0, item });
     emit("response.completed", {
@@ -195,7 +206,7 @@ lines.on("line",line=>{
   });
   for (engine of engines) {
     turn = 0;
-    gotTool = gotPrompt = gotToken = done = false;
+    gotTool = gotPrompt = gotToken = done = patchSent = false;
     const version = await cliStatus(engine);
     assert.ok(version, `Install ${engine} on PATH.`);
     console.log(engine, version);
@@ -224,6 +235,8 @@ lines.on("line",line=>{
     assert.equal(result, report);
     assert.equal(await readFile(join(cwd, "called.txt"), "utf8"), "ok");
     assert.equal(await run({}), report);
+    if (engine === "codex")
+      assert.equal((await readFile(join(cwd, "codex-edit.txt"), "utf8")).trim(), "staged answer");
     if (engine === "claude") assert.equal(await readFile(join(cwd, "answer.txt"), "utf8"), "staged answer");
     console.log(
       engine,

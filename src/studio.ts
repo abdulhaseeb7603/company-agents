@@ -354,7 +354,16 @@ export async function createStudio(
         const q = jobs.find((q) => q.id === j.previous)!;
         content.push(
           "Implement a full revised result from the original project and prior report. Previous assignment and report: " +
-            brief(q),
+            brief(q) +
+            (q.count
+              ? "\nEarlier proposed diff (abbreviated; recheck current files):\n" +
+                protect(
+                  patch(q)
+                    .map((change) => change.path + "\n" + change.preview)
+                    .join("\n")
+                    .slice(0, 12000),
+                )
+              : ""),
         );
       } else if (j.action === "chat") {
         const recent = jobs

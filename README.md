@@ -4,6 +4,14 @@ A supervised B2B sales operation for one founder. Find a specific customer probl
 
 **Start with the offline demo.** It uses fictional companies, a simulated model and fake payments. No Docker, mailbox, model download or API key is required for the demo. Nothing is sent.
 
+## Open a project folder
+
+For a local project team, use [Smoothway Studio](docs/studio.md). Start from a trusted project directory with the updated CLI, then use the Studio tab to assign Codex, Claude Code or DeepSeek to each agent. Add Markdown instructions and trusted MCP servers, delegate a goal and review proposed text edits before applying them.
+
+```sh
+company-agents studio .
+```
+
 ## Try the branch
 
 Use Node 24 LTS and pnpm 11.25.0. Run from the checked-out project directory. All examples use this source version. The npm registry may have an older version.
