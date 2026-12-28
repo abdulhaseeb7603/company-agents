@@ -99,7 +99,13 @@ it("exports a private, standalone copy with bundled scripts, license, styles and
     expect(three === "/*" + license + "*/\n" + library).toBe(true);
     expect(() => new Script(three)).not.toThrow();
     const tags = [...(await asset("index.html")).matchAll(/<script src="([^"]+)"><\/script>/g)];
-    expect(tags.map((tag) => tag[1])).toEqual(["three.min.js", ...sources]);
+    expect(html).not.toMatch(/window\.folderStudio\s*=\s*function/);
+    expect(tags.map((tag) => tag[1])).toEqual([
+      "three.min.js",
+      ...scriptsBeforeReport,
+      "studio.js",
+      ...scriptsAfterReport,
+    ]);
     for (const [i, name] of sources.entries()) {
       // A boolean comparison avoids megabytes of base64 in CI on a mismatch.
       expect(assets[i] === (await asset(name)), "Incorrect embedded " + name).toBe(true);

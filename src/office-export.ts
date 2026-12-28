@@ -38,6 +38,7 @@ export async function officeHTML(report: unknown) {
     bundled = bundled.replace('<script src="' + script + '"></script>', () => source);
   }
   return bundled
+    .replace('<script src="studio.js"></script>', "")
     .replace(
       '<link rel="stylesheet" href="style.css">',
       () =>

@@ -2,6 +2,7 @@
 // Exported pages never read a capability, even when opened with a fragment.
 window.makeDesk = function ({
   $,
+  switchRoom,
   saved,
   offline,
   escape: esc,
@@ -148,6 +149,7 @@ window.makeDesk = function ({
     };
   }
   function chooseProject() {
+    if (report().studio) project = report().defaultProjectId;
     if (!projectIds.has(project)) {
       project = projectIds.get(report().defaultProjectId)?.id || projects()[0]?.id || "";
     }
@@ -198,11 +200,15 @@ window.makeDesk = function ({
         .join("") +
       '</div><div class="line">' +
       title("Project rooms") +
-      (enabled() ? button("newproject", "1", "+ Project", "smallbtn") : "") +
+      (enabled()
+        ? report().studio
+          ? button("folder", "1", "+ Open folder", "smallbtn")
+          : button("newproject", "1", "+ Project", "smallbtn")
+        : "") +
       "</div>" +
       '<div class="stack">' +
       cards("projects", all, (p) => {
-        const n = (state().byProject.get(p.id) || []).length;
+        const n = p.count ?? (state().byProject.get(p.id) || []).length;
         return (
           '<div class="roomrow"><button class="roomproject" data-showproject="' +
           esc(p.id) +
@@ -210,7 +216,9 @@ window.makeDesk = function ({
           esc(p.name) +
           "</strong><small>" +
           n +
-          " tasks</small></button>" +
+          " tasks" +
+          (p.busy ? " · " + Number(p.busy) + " active" : "") +
+          "</small></button>" +
           jumpButton("project:" + p.id, "Enter") +
           "</div>"
         );
@@ -323,7 +331,8 @@ window.makeDesk = function ({
     const t = task(j.taskId),
       label = jobLabel(j);
     const result = replay() ? t?.comments?.[0]?.body : j.result || t?.comments?.[0]?.body;
-    const reply = (replay() && state().now < Date.parse(report().at) ? null : j.error) || result;
+    const reply =
+      j.progress || (replay() && state().now < Date.parse(report().at) ? null : j.error) || result;
     const action = expand && t ? "task" : "job";
     return (
       '<div class="jobrow"><button type="button" class="card job" data-' +
@@ -332,7 +341,7 @@ window.makeDesk = function ({
       esc(action === "task" ? t.id : j.id) +
       '">' +
       '<span class="line"><span class="kind">' +
-      esc(tags[j.action] || "Job") +
+      esc((tags[j.action] || "Job") + (j.engine ? " · " + j.engine : "")) +
       "</span>" +
       pill(label, label.toLowerCase()) +
       "</span>" +
@@ -348,6 +357,9 @@ window.makeDesk = function ({
       esc(projectName(j.projectId)) +
       "</span></button>" +
       (canStop(j) ? stopButton(j) : "") +
+      (report().studio && j.patch === "pending" && j.parent
+        ? button("diff", j.id, "Review files", "smallbtn")
+        : "") +
       "</div>"
     );
   }
@@ -522,7 +534,16 @@ window.makeDesk = function ({
         : "") +
       "</div>" +
       '<div class="chat-tools">' +
-      (projects().length ? projectSelect() : "") +
+      (report().studio
+        ? button(
+            "configure",
+            a.slug,
+            a.engine === "claude" ? "Claude Code" : a.engine === "codex" ? "Codex" : "DeepSeek",
+            "engine-btn",
+          )
+        : projects().length
+          ? projectSelect()
+          : "") +
       (!state().flat ? button("visit", a.slug, "Visit desk", "smallbtn") : "") +
       "</div>" +
       '<nav class="choices" aria-label="Interaction">' +
@@ -577,13 +598,15 @@ window.makeDesk = function ({
       icon("microphone") +
       "</button>" +
       "<small>" +
-      (local()
-        ? kind === "chat"
-          ? "Local · Saved reports"
-          : "Local · Checklist only"
-        : kind === "goal"
-          ? "Uses multiple AI calls"
-          : "Shift + Enter for a new line") +
+      (report().studio && a.tools?.length
+        ? a.tools.length + " MCP enabled"
+        : local()
+          ? kind === "chat"
+            ? "Local · Saved reports"
+            : "Local · Checklist only"
+          : kind === "goal"
+            ? "Uses multiple AI calls"
+            : "Shift + Enter for a new line") +
       "</small>" +
       '<button class="primary" type="submit" ' +
       (submitting ? "disabled" : "") +
@@ -591,8 +614,13 @@ window.makeDesk = function ({
       labels[kind] +
       icon("up") +
       "</button></div></form>";
-    const hints =
-      kind === "chat"
+    const hints = report().studio
+      ? kind === "goal"
+        ? ["Audit this project", "Plan a launch"]
+        : kind === "assign"
+          ? ["Document this project", "Review for bugs"]
+          : ["What is in this folder?", "What changed?"]
+      : kind === "chat"
         ? [
             (manager(a.slug) || a.slug === "sales") && local() && project === report().defaultProjectId
               ? "Any sales?"
@@ -619,7 +647,9 @@ window.makeDesk = function ({
           ? "I’ll delegate the work and summarize the results."
           : kind === "chat"
             ? "Ask for progress, blockers or next steps."
-            : "You’ll get a report to review.") +
+            : report().studio
+              ? "Review file edits before applying them."
+              : "You’ll get a report to review.") +
       "</p>" +
       suggestions +
       "</section>";
@@ -644,12 +674,24 @@ window.makeDesk = function ({
             "setup",
           )
         : "";
+    if (report().studio && job?.patch === "pending")
+      return (
+        '<div class="decision">' +
+        button("diff", job.id, "Review " + job.count + (job.count === 1 ? " file" : " files"), "primary") +
+        button("revise", t.id, "Request changes", "quiet") +
+        "</div>" +
+        link
+      );
     const d = decision(t);
     if (d)
       return (
         '<div class="decision">' +
         pill(
-          d.decision === "approved" ? "Approved" : "Changes requested",
+          d.decision === "approved"
+            ? job?.patch === "applied"
+              ? "Files applied"
+              : "Approved"
+            : "Changes requested",
           d.decision === "approved" ? "done" : "warm",
         ) +
         "<p>" +
@@ -953,6 +995,13 @@ window.makeDesk = function ({
       );
     if (d.suggest && $("message")) {
       const samples = {
+        "Audit this project":
+          "Have the team review this folder, identify issues and propose a prioritized plan.",
+        "Plan a launch":
+          "Ask the researcher, engineer and writer to prepare a launch plan and draft a short launch announcement.",
+        "Document this project":
+          "Inspect the project and write a concise QUICKSTART.md with its purpose, setup and usage.",
+        "Review for bugs": "Inspect these files for correctness issues, explain each one and propose fixes.",
         "Review blockers": "Review the current blockers and propose a next step for each one.",
         "Draft a follow-up": "Draft one follow-up email based on the latest report. Leave it unsent.",
         "Validate an idea":
@@ -985,12 +1034,14 @@ window.makeDesk = function ({
       return;
     }
     if (d.room) {
+      if (report().studio && d.room.startsWith("project:")) return switchRoom(d.room.slice(8), true);
       if (d.room.startsWith("project:")) {
         project = d.room.slice(8);
         wing = Math.max(0, Math.floor(projects().findIndex((p) => p.id === project) / 3));
       }
       jump(d.room);
     } else if (d.showproject) {
+      if (report().studio && d.showproject !== project) return switchRoom(d.showproject);
       project = d.showproject;
       wing = Math.max(0, Math.floor(projects().findIndex((p) => p.id === project) / 3));
       open("rooms", { type: "project", id: d.showproject });
@@ -1035,6 +1086,7 @@ window.makeDesk = function ({
   }
   function meet(id) {
     if (id.startsWith("project:")) {
+      if (report().studio && project !== id.slice(8)) return switchRoom(id.slice(8));
       project = id.slice(8);
       return open("rooms", { type: "project", id: project });
     }
@@ -1048,6 +1100,7 @@ window.makeDesk = function ({
     inspect(id);
   }
   return {
+    send,
     sizeMessage,
     newProject: () => confirmAction("project"),
     index,

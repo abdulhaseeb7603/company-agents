@@ -24,6 +24,7 @@ const assets = new Map([
   ["/", "index.html"],
   ["/index.html", "index.html"],
   ["/app.js", "app.js"],
+  ["/studio.js", "studio.js"],
   ["/controls.js", "controls.js"],
   ["/cast/distance.js", "cast/distance.js"],
   ["/cast/growth.js", "cast/growth.js"],
@@ -42,6 +43,8 @@ const assets = new Map([
 
 type Controls = {
   token: string;
+  studio?: (id?: string) => unknown;
+  detail?: (params: URLSearchParams) => Promise<unknown>;
   snapshot: () => Promise<unknown>;
   submit: (input: unknown) => Promise<{ id: string }>;
 };
@@ -96,9 +99,10 @@ export function officeServer(read: () => Promise<unknown>, controls?: Controls) 
   const assetEpoch = randomBytes(8).toString("hex");
   let lastHash: string | undefined,
     validator = "";
-  async function projection() {
-    const data = await read();
-    const value = controls ? { ...(data as object), control: await controls.snapshot() } : data;
+  async function projection(room?: string) {
+    const data = controls?.studio ? controls.studio(room) : await read();
+    const value =
+      controls && !controls.studio ? { ...(data as object), control: await controls.snapshot() } : data;
     const at =
       value && typeof value === "object" && "at" in value && iso.safeParse(value.at).success
         ? String(value.at)
@@ -134,12 +138,16 @@ export function officeServer(read: () => Promise<unknown>, controls?: Controls) 
       res.writeHead(403).end();
       return;
     }
-    const api = req.url === "/api/office";
+    const detail = !!controls?.detail && req.url?.startsWith("/api/studio?");
+    const api = req.url === "/api/office" || detail;
     if (api && controls && !authorized(req, controls.token)) {
       return json(res, 401, { error: "Open the private founder URL from the current terminal." });
     }
     try {
-      if (api && controls && req.method === "POST") {
+      if (detail && controls?.detail && req.method === "GET") {
+        return json(res, 200, await controls.detail(new URLSearchParams(req.url!.slice(12))));
+      }
+      if (api && !detail && controls && req.method === "POST") {
         if (origin !== "http://" + authority || (site !== undefined && site !== "same-origin")) {
           return json(res, 403, { error: "This action must originate from the office." });
         }
@@ -152,13 +160,17 @@ export function officeServer(read: () => Promise<unknown>, controls?: Controls) 
         return;
       }
       if (api) {
-        if (!pending) {
+        // A second founder tab may be looking at a different folder.
+        const room = req.headers["x-office-room"];
+        if (!controls?.studio && !pending) {
           const request = projection().finally(() => {
             if (pending === request) pending = undefined;
           });
           pending = request;
         }
-        const snapshot = await pending;
+        const snapshot = controls?.studio
+          ? await projection(typeof room === "string" ? room : undefined)
+          : (await pending)!;
         res.setHeader("ETag", snapshot.validator);
         if (snapshot.at) res.setHeader("X-Office-At", snapshot.at);
         if (req.headers["if-none-match"] === snapshot.validator) {

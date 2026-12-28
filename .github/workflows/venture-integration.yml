@@ -23,7 +23,7 @@ jobs:
       - name: Fresh Docker install and Rust process round trip
         run: node scripts/stack-smoke.mjs
   studio-runtimes:
-    runs-on: macos-15
+    runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +37,34 @@ jobs:
       - run: pnpm run build
       - name: Install CLI clients for isolated loopback tests
         run: |
+          command -v bwrap || (sudo apt-get update && sudo apt-get install -y bubblewrap)
           npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/cli" @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.358
       - name: Exercise installed Codex and Claude Code with local model fixtures
         run: PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH" node scripts/smoke-studio-cli.mjs
+  studio-windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.24.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm install --global pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - name: Build portable Windows folder launcher
+        run: |
+          $NodePath = (Get-Command node.exe).Source
+          $License = Join-Path (Split-Path $NodePath) 'LICENSE'
+          node scripts/pack-studio.mjs "$env:RUNNER_TEMP\Smoothway Studio" $NodePath $License
+      - name: Exercise folder, skills, MCP, chat, delegation, stop and file approval
+        run: |
+          python -m pip install playwright
+          python -m playwright install chromium --only-shell
+          $env:STUDIO_PORTABLE = "$env:RUNNER_TEMP\Smoothway Studio"
+          python scripts/smoke-studio.py

@@ -178,7 +178,33 @@
   }
   let handoffs = [],
     watchable = [];
+  let roomHint;
+  async function switchRoom(id, enter = false) {
+    if (!data?.studio) return;
+    if (modal.open) modal.close();
+    const before = data.defaultProjectId;
+    if (before !== id) {
+      roomHint = id;
+      await refresh();
+      if (data.defaultProjectId !== id) {
+        roomHint = before;
+        desk.showNotice("Could not open the folder. Try again.");
+        return;
+      }
+    }
+    desk.setProject(id);
+    preferred = selected = null;
+    page = 0;
+    if (enter && !flat) {
+      open("team");
+      jump("project:" + id);
+    } else {
+      studio.setWalk(false);
+      open("team");
+    }
+  }
   const desk = window.makeDesk({
+    switchRoom,
     $,
     saved: file,
     offline: () => practice,
@@ -210,6 +236,16 @@
         return studio?.getRooms?.() || [];
       },
     }),
+  });
+  const tools = window.folderStudio?.({
+    $,
+    esc: escape,
+    icon,
+    desk,
+    dialog,
+    open,
+    switchRoom,
+    read: () => data,
   });
   function jump(id) {
     if (flat) return;
@@ -391,7 +427,7 @@
           '</strong><small class="' +
           (a.active ? "ok" : "") +
           '">' +
-          escape(text) +
+          escape(data.studio && !active ? tools.engine(a.engine) : text) +
           "</small></span></button>" +
           (active
             ? desk.stopButton(active)
@@ -425,6 +461,7 @@
     }
     return (
       heading +
+      (data.studio ? tools.summary() : "") +
       colleagues() +
       floors +
       '<div class="roster">' +
@@ -481,6 +518,7 @@
       (supervisor ? "<p>Reports to " + escape(supervisor.name) + "</p>" : "") +
       (a.active ? '<div class="card">' + paragraph(a.info) + "</div>" : "") +
       desk.launch(a) +
+      (data.studio ? tools.configure(a) : "") +
       visit(a) +
       (slug === "sales" && drafts.length
         ? '<button data-switch="drafts" class="card">' +
@@ -678,6 +716,7 @@
     );
   }
   function directory() {
+    if (data.studio && activeTab === "studio") return tools.settings();
     const extra = desk.view(activeTab, detail, taskCard);
     if (extra) return extra;
     if (detail?.type === "blocked")
@@ -747,6 +786,7 @@
       $("follow").hidden = !watchable.some((e) => e.phase === "report");
     }
     $("activity").hidden = !desk.ledger();
+    if (tools) tools.paint(data.studio);
     $("rooms").setAttribute(
       "aria-pressed",
       String(activeTab === "rooms" && panel.classList.contains("open")),
@@ -964,7 +1004,7 @@
           active,
           info,
           color: colors[i % 5],
-          short: titles[order(a)] || a.name.slice(0, 19),
+          short: (data.studio ? a.name.slice(0, 16) : titles[order(a)]) || a.name.slice(0, 19),
         };
       });
     agents = new Map(people.map((a) => [a.slug, a]));
@@ -976,6 +1016,10 @@
   }
   function show(report) {
     data = report;
+    if (data.studio && !file) {
+      roomHint = data.defaultProjectId;
+      desk.setProject(roomHint);
+    }
     const latest = stamp(data.at);
     if (!saved) $("transport").hidden = true;
     if (saved) {
@@ -1009,7 +1053,7 @@
           : stale
             ? "Disconnected"
             : live
-              ? "Live" + (data.mode === "test" ? " · Test" : "")
+              ? (data.studio ? "Studio" : "Live") + (data.mode === "test" ? " · Test" : "")
               : linked
                 ? "Read only"
                 : "Offline") +
@@ -1038,6 +1082,7 @@
         cache: "no-store",
         headers: {
           ...desk.headers(),
+          ...(roomHint ? { "X-Office-Room": roomHint } : {}),
           ...(poll && validator ? { "If-None-Match": validator } : {}),
         },
         signal: AbortSignal.timeout(13500),
@@ -1080,7 +1125,8 @@
         },
       );
     } finally {
-      if (id === generation && !document.hidden) timer = setTimeout(() => refresh(true), 3000);
+      if (id === generation && !document.hidden)
+        timer = setTimeout(() => refresh(true), data?.studio && desk.counts().running.length ? 850 : 3000);
     }
   }
   // Drive replay at display cadence. Stop all playback callbacks in the background
@@ -1182,6 +1228,7 @@
   }
   $("connection").onclick = () => {
     if (!data) return;
+    if (data.studio) return open("studio");
     const canSwitch = file && window.officePractice && people.length;
     dialog(
       practice ? "Local demo" : saved ? "Saved replay" : desk.enabled() ? "Live office" : "Connection",
@@ -1344,7 +1391,11 @@
               "</button>",
           )
           .join("") +
-        (desk.enabled() ? '<button id="make-project" class="quiet">+ New project</button>' : "") +
+        (desk.enabled()
+          ? '<button id="make-project" class="quiet">' +
+            (data.studio ? "+ Open folder" : "+ New project") +
+            "</button>"
+          : "") +
         "</div>",
     );
     $("explain")
@@ -1353,6 +1404,7 @@
         (b) =>
           (b.onclick = () => {
             modal.close();
+            if (data.studio) return switchRoom(b.dataset.pid);
             desk.setProject(b.dataset.pid);
             open("rooms", { type: "project", id: b.dataset.pid });
           }),
@@ -1360,6 +1412,7 @@
     if ($("make-project"))
       $("make-project").onclick = () => {
         modal.close();
+        if (data.studio) return tools.folder();
         desk.newProject();
       };
   };

@@ -22,10 +22,7 @@ program
   .description("Deploy AI agent teams as business employees in Paperclip")
   .version("0.2.0");
 
-program
-  .command("init")
-  .description("Setup wizard — create a new Company Agents project")
-  .action(initCommand);
+program.command("init").description("Setup wizard — create a new Company Agents project").action(initCommand);
 
 program
   .command("model")
@@ -81,6 +78,15 @@ program
   .option("--snapshot <file>", "write private JSON instead of listening")
   .option("--export <file>", "write a private self-contained HTML replay instead of listening")
   .action(runOffice);
+
+program
+  .command("studio")
+  .description("Launch a private 3D office for local project folders")
+  .argument("[folder]", "existing project folder (defaults to the current directory)", ".")
+  .option("--port <port>", "local port", "3210")
+  .option("--jobs <count>", "concurrent desks, from 1 to 12", "2")
+  .option("--engine <name>", "default runtime for new rooms (codex, claude or deepseek)")
+  .action(async (path, options) => (await import("./studio.js")).runStudio(path, options));
 
 venture(program);
 
