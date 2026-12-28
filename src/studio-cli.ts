@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, rm, writeFile, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { createRequire } from "node:module";
 
 type Engine = "codex" | "claude";
 type Run = {
@@ -159,7 +160,31 @@ process.stdin.pipe(child.stdin);
 process.stdin.once("end",()=>setTimeout(()=>child.kill(),300).unref());
 `;
 
-async function argsFor(input: Run, temp: string) {
+// On Linux the CLI re-enters its sandbox through a temporary symlink to
+// the native runtime. Both the launcher directory and the binary itself
+// must be readable. Never grant read access to CODEX_HOME or the project parent.
+async function sandboxRuntime(path: string) {
+  if (process.platform !== "linux") return "";
+  const entry = await realpath(path);
+  const home = resolve(process.env.CODEX_HOME || join(homedir(), ".codex"));
+  const roots = [join(home, "tmp", "arg0-linux")];
+  const triplet = (process.arch === "arm64" ? "aarch64" : "x86_64") + "-unknown-linux-musl";
+  const runtime = join("vendor", triplet, "bin", "codex");
+  if (entry.endsWith(".js")) {
+    const local = createRequire(entry);
+    const pkg = "@openai/codex-linux-" + process.arch + "/package.json";
+    let binary = resolve(dirname(entry), "..", runtime);
+    try {
+      binary = join(dirname(local.resolve(pkg)), runtime);
+    } catch {
+      /* standalone npm layout */
+    }
+    const file = await realpath(binary).catch(() => undefined);
+    if (file) roots.push(file);
+  } else roots.push(entry);
+  return roots.map((p) => "," + JSON.stringify(p) + '="read"').join("");
+}
+async function argsFor(input: Run, temp: string, cli: string) {
   const { engine, cwd, model, servers } = input;
   const names = Object.keys(servers);
   if (names.length > 12 || names.some((n) => !/^[A-Za-z0-9_-]{1,64}$/.test(n)))
@@ -206,7 +231,9 @@ async function argsFor(input: Run, temp: string) {
   // at the copy (plus Codex's minimal system files). Do not trust the project.
   const settings = [
     'default_permissions="smoothway"',
-    'permissions.smoothway={extends=":workspace",filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"}}',
+    'permissions.smoothway={extends=":workspace",filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"' +
+      (await sandboxRuntime(cli)) +
+      "}}",
     'approval_policy="never"',
     'web_search="disabled"',
     "allow_login_shell=false",
@@ -264,7 +291,7 @@ export async function runCli(input: Run): Promise<string> {
   const { bin, args } = await executable(engine);
   const temp = await mkdtemp(join(tmpdir(), "smoothway-cli-"));
   try {
-    const argv = [...args, ...(await argsFor(input, temp))];
+    const argv = [...args, ...(await argsFor(input, temp, args[0] ?? bin))];
     signal.throwIfAborted();
     return await new Promise<string>((resolve, reject) => {
       const child = spawn(bin, argv, {
