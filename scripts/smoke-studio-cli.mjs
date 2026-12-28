@@ -6,13 +6,15 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import * as compression from "node:zlib";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { cliStatus, runCli } from "../dist/studio-cli.js";
 
 const engines = process.argv.length > 2 ? process.argv.slice(2) : ["claude", "codex"];
 assert(engines.every((e) => e === "claude" || e === "codex"));
-const dir = await mkdtemp(join(tmpdir(), "smoothway-loopback-"));
+// Studio's working copies live under the user's home, outside the system
+// temp directories that the Codex permission profile explicitly denies.
+const dir = await mkdtemp(join(homedir(), ".smoothway-loopback-"));
 const cwd = join(dir, "staged project");
 const mcp = join(dir, "mock-tool.cjs");
 const receipt = "MCP fixture returned pineapple.";

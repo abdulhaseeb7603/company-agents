@@ -244,6 +244,10 @@ function failure(engine: Engine, error: string) {
   if (/not logged in|401\b|invalid.*key|authenticat|sign in|login required/i.test(error))
     return Error(`Sign in to ${name} in a terminal, then retry.`);
   if (/quota|rate.limit|429\b/i.test(error)) return Error(`${name} reached a usage limit. Retry later.`);
+  if (/NETLINK_ROUTE|[Uu]ser namespace|[Ee]rror creating namespace|uid map|[Nn]ew namespace/.test(error))
+    return Error(`${name} needs a host that supports sandbox namespaces. Check the CLI on this machine.`);
+  if (/bwrap:.*(mount|bind|directory|stat|path)/i.test(error))
+    return Error(`${name} could not mount the staged folder. Check the work and temp directory permissions.`);
   if (/bwrap|sandbox helper|sandbox setup|sandbox initialization/i.test(error))
     return Error(`${name} could not start its sandbox. Check the CLI on this machine.`);
   if (/unknown option|unsupported option|unexpected argument|unknown flag/i.test(error))

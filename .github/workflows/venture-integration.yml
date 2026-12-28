@@ -23,7 +23,7 @@ jobs:
       - name: Fresh Docker install and Rust process round trip
         run: node scripts/stack-smoke.mjs
   studio-runtimes:
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +37,6 @@ jobs:
       - run: pnpm run build
       - name: Install CLI clients for isolated loopback tests
         run: |
-          command -v bwrap || (sudo apt-get update && sudo apt-get install -y bubblewrap)
           npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/cli" @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.358
       - name: Exercise installed Codex and Claude Code with local model fixtures
         run: PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH" node scripts/smoke-studio-cli.mjs
